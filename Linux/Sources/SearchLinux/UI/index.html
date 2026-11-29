@@ -1,0 +1,400 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Search</title>
+<!--
+  Search's own interface on Linux: the column, the field and the cards.
+  It's drawn by CEF with a clear background, over the glass and the page
+  that Search draws itself (search_view.c), and it tells Search where the
+  page goes, where a drag moves the window and which cards blur the page
+  under them. The measures and greys are Design.swift's.
+-->
+<style>
+  :root {
+    --side: 232px;          /* Design.side */
+    --gap: 8px;             /* Design.cardGap */
+    --card-radius: 10px;    /* Design.cardRadius */
+    --ink: rgb(23 23 23);   /* Palette ink, light */
+    --muted: rgb(140 140 140);
+    --faint: rgb(212 212 212);
+    --hairline: rgb(232 232 232);
+    --wash: rgba(0 0 0 / 0.063);   /* Greys.white wash: the live tab */
+    --hover: rgba(0 0 0 / 0.035);  /* and the one under the pointer */
+    --field: rgba(0 0 0 / 0.045);
+    --card: rgba(255 255 255 / 0.62);
+    --card-line: rgba(0 0 0 / 0.08);
+    --safe: rgb(20 128 61);
+    color-scheme: light;
+  }
+  :root.dark {
+    --ink: rgb(237 237 237);
+    --muted: rgb(148 148 148);
+    --faint: rgb(82 82 82);
+    --hairline: rgb(51 51 51);
+    --wash: rgba(255 255 255 / 0.073);
+    --hover: rgba(255 255 255 / 0.045);
+    --field: rgba(255 255 255 / 0.06);
+    --card: rgba(30 30 30 / 0.55);
+    --card-line: rgba(255 255 255 / 0.08);
+    --safe: rgb(74 222 128);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: transparent;
+    font: 13px/1.3 system-ui, "Inter", "Cantarell", sans-serif;
+    color: var(--ink);
+    -webkit-user-select: none; user-select: none;
+    cursor: default;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: default; }
+
+  #column {
+    position: absolute; left: 0; top: 0; bottom: 0; width: var(--side);
+    display: flex; flex-direction: column;
+    padding: 10px 8px 8px 10px;
+    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  body.folded #column { transform: translateX(calc(-1 * var(--side))); }
+
+  /* The top row: the window's own buttons, then back, forward, reload. */
+  #top { display: flex; align-items: center; height: 26px; gap: 2px; }
+  #lights { display: flex; gap: 8px; padding: 0 6px 0 4px; }
+  .light {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--faint);
+    display: grid; place-items: center;
+  }
+  .light svg { width: 8px; height: 8px; opacity: 0; stroke: rgba(0 0 0 / 0.6); stroke-width: 1.4; fill: none; }
+  #lights:hover .light svg { opacity: 1; }
+  #lights:hover .light.close { background: #ff5f57; }
+  #lights:hover .light.min { background: #febc2e; }
+  #lights:hover .light.max { background: #28c840; }
+  #drag { flex: 1; align-self: stretch; }
+  .helm {
+    width: 26px; height: 26px; border-radius: 6px;
+    display: grid; place-items: center; color: var(--muted);
+  }
+  .helm:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+  .helm:disabled { opacity: 0.35; }
+  .helm svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* The one field. */
+  #field {
+    margin: 10px 0 12px; height: 34px; border-radius: 9px;
+    background: var(--field);
+    display: flex; align-items: center; padding: 0 8px 0 6px; gap: 6px;
+  }
+  #field:focus-within { background: var(--wash); box-shadow: 0 0 0 1px var(--card-line) inset; }
+  #site {
+    width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center;
+    color: var(--muted); flex: none;
+  }
+  #site:hover { background: var(--hover); color: var(--ink); }
+  #site svg { width: 13px; height: 13px; stroke: currentColor; stroke-width: 1.6; fill: none; }
+  #site.safe { color: var(--safe); }
+  #address {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: none;
+    font: inherit; color: var(--ink); padding: 0;
+    -webkit-user-select: text; user-select: text; cursor: text;
+  }
+  #address::placeholder { color: var(--muted); }
+  #address:not(:focus) { text-overflow: ellipsis; }
+
+  /* Tabs. */
+  #tabs { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; }
+  #tabs::-webkit-scrollbar { width: 0; }
+  .tab {
+    height: 34px; border-radius: 8px; flex: none;
+    display: flex; align-items: center; gap: 8px; padding: 0 7px 0 11px;
+  }
+  .tab:hover { background: var(--hover); }
+  .tab.live { background: var(--wash); }
+  .mark {
+    width: 15px; height: 15px; border-radius: 4px; flex: none;
+    display: grid; place-items: center; font-size: 10px; font-weight: 600;
+    color: var(--muted); background: var(--field);
+    overflow: hidden;
+  }
+  .mark img { width: 15px; height: 15px; }
+  .tab.private .mark { background: rgb(88 28 135 / 0.25); color: rgb(168 85 247); }
+  .tab .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab .x {
+    width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center;
+    color: var(--muted); opacity: 0;
+  }
+  .tab:hover .x, .tab.live .x { opacity: 1; }
+  .tab .x:hover { background: var(--wash); color: var(--ink); }
+  .tab .x svg { width: 9px; height: 9px; stroke: currentColor; stroke-width: 1.6; }
+  .loading .mark { animation: breathe 1.2s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: 0.35; } }
+  #new {
+    height: 34px; border-radius: 8px; display: flex; align-items: center; gap: 8px;
+    padding: 0 11px; color: var(--muted); flex: none;
+  }
+  #new:hover { background: var(--hover); color: var(--ink); }
+  #new svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.6; }
+  #fill { flex: 1; min-height: 12px; }  /* empty column: drags the window */
+
+  #foot { display: flex; align-items: center; gap: 4px; padding-top: 6px; border-top: 1px solid var(--hairline); }
+  #foot .helm { width: auto; padding: 0 8px; gap: 6px; display: flex; font-size: 12px; }
+  #glassLabel { color: var(--muted); font-size: 11px; margin-left: auto; padding-right: 4px; }
+
+  /* The blank tab: nothing but the wall, and a word of what to do. */
+  #blank {
+    position: absolute; display: none; place-items: center;
+    color: var(--muted); font-size: 13px; letter-spacing: 0.01em;
+  }
+  body.blank #blank { display: grid; }
+
+  /* Cards over the page: the site card, find. Search blurs the page under
+     each one it's told about; the card itself is a light wash. */
+  .card {
+    position: absolute; display: none;
+    background: var(--card);
+    border-radius: 12px;
+    box-shadow: 0 0 0 0.5px var(--card-line), 0 10px 30px rgba(0 0 0 / 0.16);
+    padding: 14px 16px;
+  }
+  .card.open { display: block; animation: rise 0.16s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  @keyframes rise { from { opacity: 0; transform: translateY(-4px) scale(0.985); } }
+  #siteCard { width: 300px; }
+  #siteCard h2 { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
+  #siteCard .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; word-break: break-all; }
+  .row { display: flex; align-items: center; justify-content: space-between; height: 30px; }
+  .row + .row { border-top: 1px solid var(--card-line); }
+  .switch { width: 30px; height: 18px; border-radius: 9px; background: var(--faint); position: relative; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: white; transition: left 0.15s; box-shadow: 0 1px 2px rgba(0 0 0 / 0.2); }
+  .switch.on { background: rgb(52 120 246); }
+  .switch.on::after { left: 14px; }
+  #findCard { width: 280px; padding: 8px 10px; display: none; align-items: center; gap: 8px; }
+  #findCard.open { display: flex; }
+  #findText { flex: 1; border: 0; outline: 0; background: none; font: inherit; color: var(--ink); -webkit-user-select: text; user-select: text; }
+</style>
+</head>
+<body class="blank">
+  <div id="column">
+    <div id="top">
+      <div id="lights">
+        <button class="light close" data-window="close" title="Close"><svg viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5"/></svg></button>
+        <button class="light min" data-window="minimize" title="Minimize"><svg viewBox="0 0 8 8"><path d="M1.5 4h5"/></svg></button>
+        <button class="light max" data-window="maximize" title="Maximize"><svg viewBox="0 0 8 8"><path d="M2 6V2h4v4z"/></svg></button>
+      </div>
+      <div id="drag"></div>
+      <button class="helm" id="back" title="Back (Alt+Left)"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+      <button class="helm" id="forward" title="Forward (Alt+Right)"><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+      <button class="helm" id="reload" title="Reload (Ctrl+R)"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5"/></svg></button>
+    </div>
+    <div id="field">
+      <button id="site" title="This site"><svg viewBox="0 0 14 14"><rect x="3" y="6" width="8" height="6" rx="1.5"/><path d="M5 6V4.5a2 2 0 0 1 4 0V6"/></svg></button>
+      <input id="address" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
+    </div>
+    <div id="tabs"></div>
+    <button id="new"><svg viewBox="0 0 15 15"><path d="M7.5 2.5v10M2.5 7.5h10"/></svg>New Tab</button>
+    <div id="fill"></div>
+    <div id="foot">
+      <button class="helm" id="glassButton" title="Glass (Settings › Appearance › Window › Glass)">
+        <span class="switch" id="glassSwitch"></span> Glass
+      </button>
+      <span id="glassLabel"></span>
+    </div>
+  </div>
+
+  <div id="blank">Type an address or a few words.</div>
+
+  <div class="card" id="siteCard" data-blur>
+    <h2 id="siteHost"></h2>
+    <div class="sub" id="siteURL"></div>
+    <div class="row"><span>Connection</span><span id="siteSecure"></span></div>
+    <div class="row"><span>Block ads and trackers</span><span class="switch on"></span></div>
+    <div class="row"><span>Grain</span><input type="range" id="grain" min="0" max="1" step="0.05" style="width:110px"></div>
+  </div>
+
+  <div class="card" id="findCard" data-blur>
+    <input id="findText" placeholder="Find on page" spellcheck="false">
+  </div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const post = (name, body = {}) => window.search && window.search.post(name, JSON.stringify(body));
+let state = { tabs: [], active: 0, canBack: false, canForward: false, glass: true, grain: 0.5, glassMode: 'off' };
+let editing = false;
+
+// --- Where things are: told to Search after every change ----------------
+function rectOf(el, radius) {
+  const r = el.getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height, r: radius };
+}
+function pageRect() {
+  const folded = document.body.classList.contains('folded');
+  const side = folded ? 0 : parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--side'));
+  const gap = 8;
+  return { x: side + (folded ? gap : 0), y: gap, w: innerWidth - side - gap - (folded ? gap : 0), h: innerHeight - 2 * gap, r: state.maximized && folded ? 0 : 10 };
+}
+let layoutQueued = false;
+function layout() {
+  if (layoutQueued) return;
+  layoutQueued = true;
+  requestAnimationFrame(() => {
+    layoutQueued = false;
+    const page = pageRect();
+    const blank = $('blank');
+    Object.assign(blank.style, { left: page.x + 'px', top: page.y + 'px', width: page.w + 'px', height: page.h + 'px' });
+    const open = [...document.querySelectorAll('.card.open')];
+    const drag = [$('drag'), $('fill')].map((el) => rectOf(el)).filter((r) => r.w > 0 && r.h > 0);
+    post('layout', {
+      page,
+      drag,
+      over: open.map((el) => rectOf(el)),
+      blur: open.filter((el) => el.hasAttribute('data-blur')).map((el) => rectOf(el, 12)),
+    });
+  });
+}
+addEventListener('resize', layout);
+new ResizeObserver(layout).observe(document.body);
+
+// --- State from Search --------------------------------------------------
+const icons = {};
+function letter(tab) {
+  const name = tab.host.replace(/^www\./, '') || tab.title || '';
+  return (name[0] || '').toUpperCase();
+}
+function render() {
+  document.documentElement.classList.toggle('dark', !!state.dark);
+  const live = state.tabs.find((t) => t.id === state.active);
+  document.body.classList.toggle('blank', !live || !live.url);
+  $('back').disabled = !state.canBack;
+  $('forward').disabled = !state.canForward;
+  if (!editing) $('address').value = live && live.url ? (live.host || live.url) : '';
+  $('site').classList.toggle('safe', !!live && live.url.startsWith('https:'));
+
+  const list = $('tabs');
+  list.textContent = '';
+  for (const tab of state.tabs) {
+    const row = document.createElement('div');
+    row.className = 'tab' + (tab.id === state.active ? ' live' : '') + (tab.loading ? ' loading' : '') + (tab.isPrivate ? ' private' : '');
+    const mark = document.createElement('span');
+    mark.className = 'mark';
+    if (tab.host && icons[tab.host] !== false) {
+      const img = document.createElement('img');
+      img.src = 'https://' + tab.host + '/favicon.ico';
+      img.onerror = () => { icons[tab.host] = false; img.replaceWith(document.createTextNode(letter(tab))); };
+      mark.append(img);
+    } else {
+      mark.textContent = letter(tab);
+    }
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = tab.title || tab.host || (tab.isPrivate ? 'Private Tab' : 'New Tab');
+    const x = document.createElement('button');
+    x.className = 'x';
+    x.title = 'Close Tab (Ctrl+W)';
+    x.innerHTML = '<svg viewBox="0 0 9 9"><path d="M1 1l7 7M8 1L1 8"/></svg>';
+    x.onclick = (e) => { e.stopPropagation(); post('closeTab', { id: tab.id }); };
+    row.append(mark, title, x);
+    row.onmousedown = (e) => { if (e.button === 0) post('selectTab', { id: tab.id }); };
+    row.onauxclick = (e) => { if (e.button === 1) post('closeTab', { id: tab.id }); };
+    list.append(row);
+  }
+
+  $('glassSwitch').classList.toggle('on', !!state.glass);
+  $('glassLabel').textContent = !state.glass ? '' :
+    state.glassMode === 'compositor' ? 'Blurred by the desktop' :
+    state.glassMode === 'wallpaper' ? 'Blurred wallpaper' : '';
+  $('grain').value = state.grain;
+  if ($('siteCard').classList.contains('open')) fillSiteCard();
+  layout();
+}
+
+// --- The field ---------------------------------------------------------
+const address = $('address');
+address.addEventListener('focus', () => {
+  editing = true;
+  const live = state.tabs.find((t) => t.id === state.active);
+  if (live && live.url) address.value = live.url;
+  requestAnimationFrame(() => address.select());
+});
+address.addEventListener('blur', () => { editing = false; render(); });
+address.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    post('navigate', { text: address.value });
+    address.blur();
+  } else if (e.key === 'Escape') {
+    address.blur();
+    post('focusPage');
+  }
+});
+
+// --- Cards ---------------------------------------------------------------
+function placeCard(card) {
+  const page = pageRect();
+  card.style.left = (page.x + 10) + 'px';
+  card.style.top = (page.y + 10) + 'px';
+}
+function closeCards(except) {
+  for (const c of document.querySelectorAll('.card.open')) if (c !== except) c.classList.remove('open');
+  layout();
+}
+function fillSiteCard() {
+  const live = state.tabs.find((t) => t.id === state.active) || { host: '', url: '' };
+  $('siteHost').textContent = live.host || 'New Tab';
+  $('siteURL').textContent = live.url || '';
+  $('siteSecure').textContent = live.url.startsWith('https:') ? 'Secure' : live.url ? 'Not secure' : '—';
+}
+$('site').onclick = () => {
+  const card = $('siteCard');
+  const opening = !card.classList.contains('open');
+  closeCards();
+  if (opening) { fillSiteCard(); placeCard(card); card.classList.add('open'); }
+  layout();
+};
+$('grain').oninput = (e) => post('glass', { grain: parseFloat(e.target.value) });
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('.card') && !e.target.closest('#site')) closeCards();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.querySelector('.card.open')) { closeCards(); post('focusPage'); }
+});
+
+// --- Buttons -------------------------------------------------------------
+for (const b of document.querySelectorAll('[data-window]')) b.onclick = () => post('window', { action: b.dataset.window });
+$('back').onclick = () => post('back');
+$('forward').onclick = () => post('forward');
+$('reload').onclick = () => post('reload');
+$('new').onclick = () => post('newTab');
+$('glassButton').onclick = () => post('glass', { on: !state.glass });
+
+// --- What Search calls ----------------------------------------------------
+window.searchApp = {
+  update(s) { state = s; render(); },
+  focusField(text) {
+    closeCards();
+    address.focus();
+    if (text !== null && text !== undefined) address.value = text;
+    address.select();
+  },
+  toggleColumn() { document.body.classList.toggle('folded'); setTimeout(layout, 240); layout(); },
+  find() {
+    const card = $('findCard');
+    closeCards(card);
+    card.style.left = (pageRect().x + pageRect().w - 300) + 'px';
+    card.style.top = (pageRect().y + 10) + 'px';
+    card.classList.add('open');
+    $('findText').focus();
+    $('findText').select();
+    layout();
+  },
+};
+$('findText').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') post('find', { text: $('findText').value, forward: !e.shiftKey });
+  if (e.key === 'Escape') { $('findCard').classList.remove('open'); post('findStop'); post('focusPage'); layout(); }
+});
+
+post('ready');
+layout();
+</script>
+</body>
+</html>

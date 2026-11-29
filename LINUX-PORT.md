@@ -11,6 +11,36 @@ gets a Linux version that looks and works the same way. A feature is
 dropped only where Linux, or being a fork, makes it impossible, and the
 "Apple services" table below says why for each of those.
 
+## Where it stands (2026-11-29)
+
+A first working Linux app is in `Linux/` (see `Linux/README.md`): a GTK 4
+window drawing windowless CEF 158, an HTML interface copying the Mac
+column, tabs, private tabs, find, zoom, the site card, and Glass. Running on
+Fedora 45 (GNOME, Wayland). Found on the way:
+
+- **Windowless means Alloy, and Alloy has no Chrome extensions.** CEF only
+  renders windowless in its Alloy style, and only its Chrome style loads
+  Web Store extensions. Windowless is what makes the blur possible (the
+  page has to be drawn by Search to be blurred under a card), so extensions
+  need a runtime of our own on top of user scripts and the message bridge,
+  as upstream's `ExtensionShims` does on WebKit. This is now the biggest
+  open piece of work.
+- **GNOME blurs behind windows now.** GNOME 49+ offers
+  `ext-background-effect-v1`, and GTK 4.24 requests it itself for a window
+  whose CSS has `backdrop-filter`. Requesting it a second time from our own
+  code is a protocol error that drops the connection, so on GTK 4.24+ the
+  CSS does it; KDE's protocol and the wallpaper fallback cover the rest.
+- **GPU frames don't work yet.** With shared textures on, CEF 158's GPU
+  process can't allocate the buffers on GNOME Wayland ("Unable to allocate
+  frame… OOM?"), so frames are copied through memory for now. Fine on one
+  screen; worth fixing for 4K and video.
+- **Upstream's model isn't separable yet.** History, sessions, pins, spaces
+  and sync merging all depend on `Store`, `Disk`, `Address`, `Space` and
+  `Profile`, which live in files that also hold AppKit code. Only 9 files
+  compile on their own today (`Linux/Sources/SearchLinux/Core`). Step 1
+  below is still the real work: moving those types into files of their own,
+  as small upstream pull requests.
+
 ## The short version
 
 Search can't be made to build on Linux with small fixes. Of its ~209k lines
@@ -76,10 +106,10 @@ staying with WebKit gains nothing. The options:
 | Servo | No | Yes | Small | Its embedding API is young and too many sites still break for daily use. |
 | Gecko (Firefox) | — | — | — | Has no supported way to embed it. |
 
-**Why CEF:** the hardest part of the WebKitGTK plan was Chrome extensions,
-because WebKitGTK has no API for them. CEF's Chrome-style browsers load
-extensions the way Chrome does, so that risk goes away, together with
-`ExtensionShims` and the other gaps the Mac app fills in for WebKit. We also
+**Why CEF:** Chromium's site compatibility, DevTools and PDF viewer, and an
+engine that can render windowless, which the blur needs. (CEF's Chrome
+style would also load Chrome extensions itself, but only for windowed
+browsers; see "Where it stands".) We also
 get Chromium's own DevTools, which means the 73k lines of `Sources/DevTools*`
 don't need porting.
 

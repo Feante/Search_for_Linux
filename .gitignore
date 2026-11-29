@@ -13,3 +13,9 @@ __pycache__/
 *.provisionprofile
 *.p12
 *.mobileprovision
+
+# Linux port
+Linux/.cef/
+Linux/.cef.part/
+Linux/.run/
+Linux/.build/
