@@ -169,6 +169,35 @@
   .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: white; transition: left 0.15s; box-shadow: 0 1px 2px rgba(0 0 0 / 0.2); }
   .switch.on { background: rgb(52 120 246); }
   .switch.on::after { left: 14px; }
+  /* Extensions: the puzzle button and its card. */
+  #puzzle { position: relative; }
+  #extCard { width: 320px; padding: 10px; }
+  #extCard h2 { font-size: 13px; font-weight: 600; margin: 2px 6px 8px; }
+  .ext { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 6px; border-radius: 8px; }
+  .ext:hover { background: var(--hover); }
+  .ext.off { opacity: 0.45; }
+  .ext img, .ext .noicon { width: 18px; height: 18px; border-radius: 4px; flex: none; }
+  .ext .noicon { background: var(--field); display: grid; place-items: center; font-size: 10px; font-weight: 600; color: var(--muted); }
+  .ext .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ext .badge { font-size: 10px; font-weight: 600; color: white; border-radius: 4px; padding: 1px 4px; }
+  .ext .more { width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: var(--muted); }
+  .ext .more:hover { background: var(--wash); color: var(--ink); }
+  .ext .more svg { width: 13px; height: 13px; fill: currentColor; }
+  .extMenu { display: flex; gap: 4px; padding: 0 6px 6px 34px; flex-wrap: wrap; }
+  .extMenu button { font-size: 11px; padding: 3px 8px; border-radius: 6px; background: var(--field); }
+  .extMenu button:hover { background: var(--wash); }
+  #extEmpty { color: var(--muted); font-size: 12px; margin: 4px 6px 10px; line-height: 1.45; }
+  #extAdd { display: flex; gap: 6px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--card-line); }
+  #extLink { flex: 1; min-width: 0; height: 28px; border-radius: 7px; border: 0; outline: 0; padding: 0 8px; background: var(--field); color: var(--ink); font: inherit; font-size: 12px; -webkit-user-select: text; user-select: text; }
+  .pill { height: 28px; padding: 0 10px; border-radius: 7px; background: var(--field); font-size: 12px; white-space: nowrap; }
+  .pill:hover { background: var(--wash); }
+  .pill.primary { background: rgb(52 120 246); color: white; }
+  #extMessage { font-size: 12px; color: var(--muted); margin: 8px 6px 0; display: none; }
+  #extMessage.shown { display: block; }
+  #storeAdd { display: none; margin: -4px 0 10px; height: 30px; width: 100%; border-radius: 8px; background: rgb(52 120 246); color: white; font-weight: 500; }
+  #storeAdd.shown { display: block; }
+  #storeAdd:disabled { background: var(--field); color: var(--muted); }
+
   #findCard { width: 280px; padding: 8px 10px; display: none; align-items: center; gap: 8px; }
   #findCard.open { display: flex; }
   #findText { flex: 1; border: 0; outline: 0; background: none; font: inherit; color: var(--ink); -webkit-user-select: text; user-select: text; }
@@ -186,11 +215,13 @@
       <button class="helm" id="back" title="Back (Alt+Left)"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
       <button class="helm" id="forward" title="Forward (Alt+Right)"><svg viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
       <button class="helm" id="reload" title="Reload (Ctrl+R)"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5"/></svg></button>
+      <button class="helm" id="puzzle" title="Extensions"><svg viewBox="0 0 16 16"><path d="M6.5 2.5a1.5 1.5 0 0 1 3 0V4H12v2.5h-1.5a1.5 1.5 0 0 0 0 3H12V12H9.5v-1.5a1.5 1.5 0 0 0-3 0V12H4V9.5h1.5a1.5 1.5 0 0 0 0-3H4V4h2.5z"/></svg></button>
     </div>
     <div id="field">
       <button id="site" title="This site"><svg viewBox="0 0 14 14"><rect x="3" y="6" width="8" height="6" rx="1.5"/><path d="M5 6V4.5a2 2 0 0 1 4 0V6"/></svg></button>
       <input id="address" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
     </div>
+    <button id="storeAdd">Add to Search</button>
     <div id="tabs"></div>
     <button id="new"><svg viewBox="0 0 15 15"><path d="M7.5 2.5v10M2.5 7.5h10"/></svg>New Tab</button>
     <div id="fill"></div>
@@ -210,6 +241,18 @@
     <div class="row"><span>Connection</span><span id="siteSecure"></span></div>
     <div class="row"><span>Block ads and trackers</span><span class="switch on"></span></div>
     <div class="row"><span>Grain</span><input type="range" id="grain" min="0" max="1" step="0.05" style="width:110px"></div>
+  </div>
+
+  <div class="card" id="extCard" data-blur>
+    <h2>Extensions</h2>
+    <div id="extList"></div>
+    <div id="extEmpty">Paste a Chrome Web Store link or id below, or open an extension's page in the Web Store and press Add to Search.</div>
+    <div id="extAdd">
+      <input id="extLink" placeholder="Web Store link or id" spellcheck="false">
+      <button class="pill primary" id="extInstall">Add</button>
+      <button class="pill" id="extFolder" title="Load an unpacked extension from a folder">Folder…</button>
+    </div>
+    <div id="extMessage"></div>
   </div>
 
   <div class="card" id="findCard" data-blur>
@@ -300,6 +343,12 @@ function render() {
     list.append(row);
   }
 
+  renderExtensions();
+  const store = $('storeAdd');
+  store.classList.toggle('shown', !!state.storeID);
+  store.disabled = !!state.storeInstalled;
+  store.textContent = state.storeInstalled ? 'Added to Search' : 'Add to Search';
+
   $('glassSwitch').classList.toggle('on', !!state.glass);
   $('glassLabel').textContent = !state.glass ? '' :
     state.glassMode === 'compositor' ? 'Blurred by the desktop' :
@@ -308,6 +357,78 @@ function render() {
   if ($('siteCard').classList.contains('open')) fillSiteCard();
   layout();
 }
+
+// --- Extensions -----------------------------------------------------------
+let extOpenMenu = null;
+function renderExtensions() {
+  const list = $('extList');
+  list.textContent = '';
+  const exts = state.extensions || [];
+  $('extEmpty').style.display = exts.length ? 'none' : 'block';
+  for (const ext of exts) {
+    const row = document.createElement('div');
+    row.className = 'ext' + (ext.enabled ? '' : ' off');
+    let icon;
+    if (ext.icon) {
+      icon = document.createElement('img');
+      icon.src = ext.icon;
+      icon.onerror = () => icon.replaceWith(Object.assign(document.createElement('span'), { className: 'noicon', textContent: (ext.name[0] || '?').toUpperCase() }));
+    } else {
+      icon = Object.assign(document.createElement('span'), { className: 'noicon', textContent: (ext.name[0] || '?').toUpperCase() });
+    }
+    const name = Object.assign(document.createElement('span'), { className: 'name', textContent: ext.name, title: ext.title });
+    row.append(icon, name);
+    if (ext.badge) {
+      const badge = Object.assign(document.createElement('span'), { className: 'badge', textContent: ext.badge });
+      badge.style.background = ext.badgeColor;
+      row.append(badge);
+    }
+    const more = document.createElement('button');
+    more.className = 'more';
+    more.title = 'More';
+    more.innerHTML = '<svg viewBox="0 0 13 13"><circle cx="2.5" cy="6.5" r="1.3"/><circle cx="6.5" cy="6.5" r="1.3"/><circle cx="10.5" cy="6.5" r="1.3"/></svg>';
+    more.onclick = (e) => { e.stopPropagation(); extOpenMenu = extOpenMenu === ext.id ? null : ext.id; renderExtensions(); layout(); };
+    row.append(more);
+    row.onclick = () => {
+      if (!ext.enabled) return;
+      const r = $('puzzle').getBoundingClientRect();
+      post('ext.click', { id: ext.id, x: r.left, y: r.top, w: r.width, h: r.height });
+      closeCards();
+    };
+    list.append(row);
+    if (extOpenMenu === ext.id) {
+      const menu = document.createElement('div');
+      menu.className = 'extMenu';
+      const add = (label, fn) => { const b = Object.assign(document.createElement('button'), { textContent: label }); b.onclick = (e) => { e.stopPropagation(); fn(); }; menu.append(b); };
+      add(ext.enabled ? 'Turn Off' : 'Turn On', () => post('ext.toggle', { id: ext.id, on: !ext.enabled }));
+      if (ext.hasOptions) add('Options', () => { post('ext.options', { id: ext.id }); closeCards(); });
+      if (ext.unpacked) add('Reload', () => post('ext.reload', { id: ext.id }));
+      add('Remove', () => post('ext.remove', { id: ext.id }));
+      list.append(menu);
+    }
+  }
+  const message = $('extMessage');
+  message.textContent = state.extMessage || '';
+  message.classList.toggle('shown', !!state.extMessage);
+}
+$('puzzle').onclick = () => {
+  const card = $('extCard');
+  const opening = !card.classList.contains('open');
+  closeCards();
+  if (opening) {
+    const r = $('puzzle').getBoundingClientRect();
+    card.style.left = Math.max(8, Math.min(r.left, innerWidth - 330)) + 'px';
+    card.style.top = (r.bottom + 6) + 'px';
+    card.classList.add('open');
+    renderExtensions();
+  }
+  layout();
+};
+$('extInstall').onclick = () => { const v = $('extLink').value.trim(); if (v) { post('ext.install', { text: v }); $('extLink').value = ''; } };
+$('extLink').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('extInstall').click(); });
+$('extFolder').onclick = () => post('ext.loadFolder');
+$('storeAdd').onclick = () => { const live = state.tabs.find((t) => t.id === state.active); if (live) post('ext.install', { text: live.url }); };
+new ResizeObserver(layout).observe($('extCard'));
 
 // --- The field ---------------------------------------------------------
 const address = $('address');
@@ -353,7 +474,8 @@ $('site').onclick = () => {
 };
 $('grain').oninput = (e) => post('glass', { grain: parseFloat(e.target.value) });
 document.addEventListener('mousedown', (e) => {
-  if (!e.target.closest('.card') && !e.target.closest('#site')) closeCards();
+  if (!e.target.closest('.card') && !e.target.closest('#site') && !e.target.closest('#puzzle')) closeCards();
+  if (state.popup && !e.target.closest('#extCard')) post('ext.closePopup');
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && document.querySelector('.card.open')) { closeCards(); post('focusPage'); }

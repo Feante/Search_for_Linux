@@ -33,23 +33,17 @@
 #include "include/capi/cef_v8_capi.h"
 #include "include/capi/cef_values_capi.h"
 
-#define container_of(ptr, type, member) \
-  ((type*)((char*)(ptr) - offsetof(type, member)))
-
-#define RELEASE(obj)                       \
-  do {                                     \
-    if (obj) (obj)->base.release(&(obj)->base); \
-  } while (0)
+#include "shell_internal.h"
 
 // ---------------------------------------------------------------------------
 // Strings
 
-static void str_set(cef_string_t* s, const char* utf8) {
+void str_set(cef_string_t* s, const char* utf8) {
   if (!utf8) utf8 = "";
   cef_string_utf8_to_utf16(utf8, strlen(utf8), s);
 }
 
-static char* str_dup(const cef_string_t* s) {
+char* str_dup(const cef_string_t* s) {
   if (!s || !s->str || s->length == 0) return strdup("");
   cef_string_utf8_t out = {0};
   cef_string_utf16_to_utf8(s->str, s->length, &out);
@@ -58,7 +52,7 @@ static char* str_dup(const cef_string_t* s) {
   return r;
 }
 
-static char* str_take(cef_string_userfree_t s) {
+char* str_take(cef_string_userfree_t s) {
   char* r = str_dup(s);
   if (s) cef_string_userfree_free(s);
   return r;
@@ -82,7 +76,7 @@ static int CEF_CALLBACK forever_some(cef_base_ref_counted_t* self) {
   return 1;
 }
 
-static void forever(cef_base_ref_counted_t* base, size_t size) {
+void forever(cef_base_ref_counted_t* base, size_t size) {
   memset(base, 0, size);
   base->size = size;
   base->add_ref = forever_add;
@@ -90,24 +84,6 @@ static void forever(cef_base_ref_counted_t* base, size_t size) {
   base->has_one_ref = forever_one;
   base->has_at_least_one_ref = forever_some;
 }
-
-// ---------------------------------------------------------------------------
-// The browser object
-
-struct ShellBrowser {
-  atomic_int refs;
-  ShellBrowserCallbacks cbs;
-  int transparent, trusted, private_session;
-  int swift_released;
-  cef_browser_t* browser;  // ours once on_after_created runs
-  char* pending_url;       // a load asked for before the browser existed
-
-  cef_client_t client;
-  cef_render_handler_t render;
-  cef_display_handler_t display;
-  cef_load_handler_t load;
-  cef_life_span_handler_t life;
-};
 
 static void browser_retain(ShellBrowser* b) { atomic_fetch_add(&b->refs, 1); }
 
@@ -392,6 +368,11 @@ GETTER(display_handler, display, cef_display_handler_t)
 GETTER(load_handler, load, cef_load_handler_t)
 GETTER(life_span_handler, life, cef_life_span_handler_t)
 
+static cef_request_handler_t* CEF_CALLBACK client_get_request_handler(cef_client_t* self) {
+  (void)self;
+  return ext_request_handler();
+}
+
 static int CEF_CALLBACK client_on_process_message_received(
     cef_client_t* self, cef_browser_t* browser, cef_frame_t* frame,
     cef_process_id_t source, cef_process_message_t* message) {
@@ -412,6 +393,8 @@ static int CEF_CALLBACK client_on_process_message_received(
     }
     RELEASE(args);
     handled = 1;
+  } else if (source == PID_RENDERER && strncmp(name, "ext.", 4) == 0) {
+    handled = ext_browser_message(b, frame, message);
   }
   free(name);
   RELEASE(message);
@@ -488,6 +471,7 @@ static void CEF_CALLBACK rph_on_browser_created(
     }
     cef_string_clear(&key);
   }
+  ext_renderer_browser_created(browser, extra);
   RELEASE(extra);
   RELEASE(browser);
 }
@@ -498,6 +482,7 @@ static void CEF_CALLBACK rph_on_browser_destroyed(
   if (trusted_browsers)
     g_hash_table_remove(trusted_browsers,
                         GINT_TO_POINTER(browser->get_identifier(browser)));
+  ext_renderer_browser_destroyed(browser);
   RELEASE(browser);
 }
 
@@ -523,9 +508,31 @@ static void CEF_CALLBACK rph_on_context_created(
     cef_string_clear(&key);
     RELEASE(global);
   }
+  ext_renderer_context_created(browser, frame, context);
   RELEASE(context);
   RELEASE(frame);
   RELEASE(browser);
+}
+
+static void CEF_CALLBACK rph_on_context_released(
+    cef_render_process_handler_t* self, cef_browser_t* browser,
+    cef_frame_t* frame, cef_v8_context_t* context) {
+  (void)self;
+  ext_renderer_context_released(browser, frame, context);
+  RELEASE(context);
+  RELEASE(frame);
+  RELEASE(browser);
+}
+
+static int CEF_CALLBACK rph_on_process_message_received(
+    cef_render_process_handler_t* self, cef_browser_t* browser,
+    cef_frame_t* frame, cef_process_id_t source, cef_process_message_t* message) {
+  (void)self;
+  int handled = source == PID_BROWSER && ext_renderer_message(browser, frame, message);
+  RELEASE(message);
+  RELEASE(frame);
+  RELEASE(browser);
+  return handled;
 }
 
 // ---------------------------------------------------------------------------
@@ -557,6 +564,12 @@ static void CEF_CALLBACK app_on_before_command_line_processing(
     cef_string_clear(&sw);
   }
   RELEASE(cl);
+}
+
+static void CEF_CALLBACK app_on_register_custom_schemes(
+    cef_app_t* self, cef_scheme_registrar_t* registrar) {
+  (void)self;
+  ext_register_schemes(registrar);  // scoped, not counted: nothing to release
 }
 
 static cef_browser_process_handler_t* CEF_CALLBACK
@@ -602,12 +615,15 @@ static void app_setup(void) {
   app.on_before_command_line_processing = app_on_before_command_line_processing;
   app.get_browser_process_handler = app_get_browser_process_handler;
   app.get_render_process_handler = app_get_render_process_handler;
+  app.on_register_custom_schemes = app_on_register_custom_schemes;
   forever(&bph.base, sizeof bph);
   bph.on_schedule_message_pump_work = bph_on_schedule_message_pump_work;
   forever(&rph.base, sizeof rph);
   rph.on_browser_created = rph_on_browser_created;
   rph.on_browser_destroyed = rph_on_browser_destroyed;
   rph.on_context_created = rph_on_context_created;
+  rph.on_context_released = rph_on_context_released;
+  rph.on_process_message_received = rph_on_process_message_received;
   forever(&post_handler.base, sizeof post_handler);
   post_handler.execute = post_execute;
 }
@@ -661,6 +677,13 @@ void shell_cef_shutdown(void) { cef_shutdown(); }
 ShellBrowser* shell_browser_new(const char* url, ShellBrowserCallbacks cbs,
                                 int transparent, int trusted,
                                 int private_session) {
+  return shell_browser_create(url, cbs, transparent, trusted, private_session, NULL);
+}
+
+ShellBrowser* shell_browser_create(const char* url, ShellBrowserCallbacks cbs,
+                                   int transparent, int trusted,
+                                   int private_session,
+                                   cef_dictionary_value_t* extra_given) {
   ShellBrowser* b = calloc(1, sizeof *b);
   atomic_init(&b->refs, 1);  // Swift's, given up by shell_browser_close
   b->cbs = cbs;
@@ -674,6 +697,7 @@ ShellBrowser* shell_browser_new(const char* url, ShellBrowserCallbacks cbs,
   b->client.get_load_handler = client_get_load_handler;
   b->client.get_life_span_handler = client_get_life_span_handler;
   b->client.on_process_message_received = client_on_process_message_received;
+  b->client.get_request_handler = client_get_request_handler;
   render_base(b);
   b->render.get_view_rect = render_get_view_rect;
   b->render.get_screen_info = render_get_screen_info;
@@ -708,7 +732,7 @@ ShellBrowser* shell_browser_new(const char* url, ShellBrowserCallbacks cbs,
   // under ordinary pages, as every browser has it.
   bs.background_color = transparent ? 0x00000000 : 0xFFFFFFFF;
 
-  cef_dictionary_value_t* extra = cef_dictionary_value_create();
+  cef_dictionary_value_t* extra = extra_given ? extra_given : cef_dictionary_value_create();
   cef_string_t key = {0};
   str_set(&key, "trusted");
   extra->set_bool(extra, &key, trusted);

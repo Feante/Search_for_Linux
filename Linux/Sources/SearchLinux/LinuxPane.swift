@@ -20,6 +20,18 @@ final class LinuxPane {
     var onMessage: ((String, String) -> Void)?
     var onOpen: ((String, Bool) -> Void)?
     var onClosed: (() -> Void)?
+    /// A message from an extension context or content script in this
+    /// browser: the JSON, the frame's id and address, and whether it's the
+    /// main frame (LinuxExtensions).
+    var onExtension: ((String, String, String, Bool) -> Void)?
+    /// The extension this browser belongs to (its background or popup),
+    /// or nil for a tab or Search's interface.
+    var extensionID: String?
+    /// Never shown (a background): CEF is told so as soon as it exists.
+    var startsHidden = false
+
+    /// The id CEF gives the browser, as the request filter names it.
+    var browserID: Int32 { browser.map { shell_browser_id($0) } ?? -1 }
 
     private var retained: Unmanaged<LinuxPane>?
 
@@ -28,7 +40,16 @@ final class LinuxPane {
         self.app = app
     }
 
-    func start(url: String, transparent: Bool, trusted: Bool, privateSession: Bool) {
+    /// What a browser needs to host extensions: the loader every page runs,
+    /// the folder it may read from, and what it's told (LinuxExtensions).
+    struct ExtensionHost {
+        let loader: String
+        let root: String
+        let config: String
+    }
+
+    func start(url: String, transparent: Bool, trusted: Bool, privateSession: Bool,
+               extensions: ExtensionHost? = nil) {
         // CEF holds the context until the browser is gone (see closed).
         let me = Unmanaged.passRetained(self)
         retained = me
@@ -66,6 +87,10 @@ final class LinuxPane {
         cbs.open = { ctx, url, foreground in
             LinuxPane.from(ctx).onOpen?(String(cString: url!), foreground != 0)
         }
+        cbs.created = { ctx in
+            let pane = LinuxPane.from(ctx)
+            if pane.startsHidden, let b = pane.browser { shell_browser_hidden(b, 1) }
+        }
         cbs.closed = { ctx in
             let pane = LinuxPane.from(ctx)
             pane.browser = nil
@@ -79,7 +104,16 @@ final class LinuxPane {
             h?.pointee = Int32(pane.size.height)
             scale?.pointee = Float(pane.app?.scale ?? 1)
         }
-        browser = shell_browser_new(url, cbs, transparent ? 1 : 0, trusted ? 1 : 0, privateSession ? 1 : 0)
+        if let extensions {
+            browser = shell_browser_new_with_ext(url, cbs, transparent ? 1 : 0, privateSession ? 1 : 0,
+                                                 extensions.loader, extensions.root, extensions.config)
+            shell_browser_set_ext_listener(browser, { ctx, json, frame, url, main in
+                LinuxPane.from(ctx).onExtension?(String(cString: json!), String(cString: frame!),
+                                                 String(cString: url!), main != 0)
+            }, me.toOpaque())
+        } else {
+            browser = shell_browser_new(url, cbs, transparent ? 1 : 0, trusted ? 1 : 0, privateSession ? 1 : 0)
+        }
     }
 
     func resize(width: Int, height: Int) {
@@ -94,6 +128,15 @@ final class LinuxPane {
     }
 
     func run(_ script: String) { if let browser { shell_browser_run_js(browser, script) } }
+
+    /// To the extension listener in a frame ("*" for all of them).
+    func deliver(_ json: String, frame: String?) {
+        if let browser { shell_browser_ext_deliver(browser, frame, json) }
+    }
+
+    func setExtensionConfig(_ host: ExtensionHost) {
+        if let browser { shell_browser_set_ext_config(browser, host.root, host.config) }
+    }
 
     private static func from(_ ctx: UnsafeMutableRawPointer?) -> LinuxPane {
         Unmanaged<LinuxPane>.fromOpaque(ctx!).takeUnretainedValue()

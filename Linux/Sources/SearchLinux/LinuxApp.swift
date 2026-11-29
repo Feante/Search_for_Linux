@@ -45,6 +45,23 @@ private struct UIState: Encodable {
     let glassMode: String
     let grain: Double
     let maximized: Bool
+    struct Extension: Encodable {
+        let id: String
+        let name: String
+        let title: String
+        let icon: String?
+        let badge: String
+        let badgeColor: String
+        let hasPopup: Bool
+        let enabled: Bool
+        let unpacked: Bool
+        let hasOptions: Bool
+    }
+    let extensions: [Extension]
+    let storeID: String?
+    let storeInstalled: Bool
+    let extMessage: String?
+    let popup: String?
 }
 
 /// What the interface says about where things are, after each layout.
@@ -80,9 +97,17 @@ final class LinuxApp {
     private var open = 0
     private let loop: OpaquePointer
     private var retained: Unmanaged<LinuxApp>?
+    let extensions: LinuxExtensions
+    private var hiddenPanes: [LinuxPane] = []
+    private var popup: (pane: LinuxPane, ext: String)?
+    private var popupAnchor = (x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    private var popupRect: (x: Double, y: Double, w: Double, h: Double)?
+    private var lastLayout: UILayout?
+    private var extMessage: String?
 
-    init(loop: OpaquePointer, ui: URL) {
+    init(loop: OpaquePointer, ui: URL, extensions: LinuxExtensions) {
         self.loop = loop
+        self.extensions = extensions
         window = gtk_window_new()
         view = OpaquePointer(search_view_new())
         gtk_window_set_title(gwindow, "Search")
@@ -109,7 +134,12 @@ final class LinuxApp {
             shell_browser_mouse_move(b, x, y, mods, leave)
         }
         input.mouse_button = { ctx, layer, x, y, mods, button, up, clicks in
-            guard let pane = LinuxApp.from(ctx).pane(at: layer), let b = pane.browser else { return }
+            let app = LinuxApp.from(ctx)
+            // A popup goes away when anything else is pressed, as in Chrome.
+            if up == 0, layer != Int32(SEARCH_LAYER_POPUP.rawValue), app.popup != nil, layer != Int32(SEARCH_LAYER_UI.rawValue) {
+                app.closePopup()
+            }
+            guard let pane = app.pane(at: layer), let b = pane.browser else { return }
             shell_browser_mouse_button(b, x, y, mods, button, up, clicks)
         }
         input.mouse_wheel = { ctx, layer, x, y, mods, dx, dy in
@@ -145,6 +175,11 @@ final class LinuxApp {
         open += 1
         interface.start(url: ui.absoluteString, transparent: true, trusted: true, privateSession: false)
 
+        extensions.app = self
+        extensions.onChange = { [weak self] in self?.publish() }
+        extensions.onPopupSize = { [weak self] id, w, h in self?.placePopup(id, w, h) }
+        extensions.start()
+
         newTab(isPrivate: false, url: nil)
         gtk_window_present(gwindow)
         glassMode = search_window_request_blur(gwindow)
@@ -158,7 +193,34 @@ final class LinuxApp {
     /// (8 by default), then quits.
     private func debugHooks() {
         let env = ProcessInfo.processInfo.environment
+        // SEARCH_LOAD_EXTENSION: a folder loaded unpacked first;
+        // SEARCH_POPUP=1 opens the first extension's popup after 6 seconds.
+        if let folder = env["SEARCH_LOAD_EXTENSION"] {
+            extensions.install(unpacked: URL(fileURLWithPath: folder)) { result in
+                if case .failure(let e) = result { FileHandle.standardError.write(Data("extension: \(e)\n".utf8)) }
+            }
+        }
+        // SEARCH_INSTALL: a Chrome Web Store id or link, fetched and added.
+        if let store = env["SEARCH_INSTALL"] {
+            extensions.install(fromStore: store) { result in
+                switch result {
+                case .success(let ext): FileHandle.standardError.write(Data("extension: added \(ext.name) \(ext.version)\n".utf8))
+                case .failure(let e): FileHandle.standardError.write(Data("extension: \(e.localizedDescription)\n".utf8))
+                }
+            }
+        }
+        if env["SEARCH_POPUP"] == "1" {
+            after(6) { [weak self] in
+                guard let self, let ext = self.extensions.list.first else { return }
+                self.popupAnchor = (Double(self.size.width) - 60, 0, 40, 30)
+                self.openPopup(ext)
+            }
+        }
         if let url = env["SEARCH_OPEN"], let tab = current { load(tab, url) }
+        // SEARCH_UI_EVAL: JavaScript run in Search's interface after 5 seconds.
+        if let script = env["SEARCH_UI_EVAL"] {
+            after(5) { [weak self] in self?.interface.run(script) }
+        }
         if env["SEARCH_CARD"] == "1" {
             after(5) { [weak self] in self?.interface.run("document.getElementById('site').click()") }
         }
@@ -188,7 +250,8 @@ final class LinuxApp {
     private var current: LinuxTab? { tabs.indices.contains(active) ? tabs[active] : nil }
 
     private func pane(at layer: Int32) -> LinuxPane? {
-        layer == Int32(SEARCH_LAYER_UI.rawValue) ? interface : current?.pane
+        if layer == Int32(SEARCH_LAYER_POPUP.rawValue) { return popup?.pane }
+        return layer == Int32(SEARCH_LAYER_UI.rawValue) ? interface : current?.pane
     }
 
     // MARK: Tabs
@@ -198,6 +261,7 @@ final class LinuxApp {
         let at = tabs.isEmpty ? 0 : active + 1
         tabs.insert(tab, at: at)
         if let url { load(tab, url) }
+        extensions.tabEvent("tabs.onCreated", tab)
         if foreground { select(at) }
         if url == nil && foreground { interface?.run("window.searchApp && searchApp.focusField('')") }
         publish()
@@ -206,13 +270,33 @@ final class LinuxApp {
     private func makePane(for tab: LinuxTab) -> LinuxPane {
         let pane = LinuxPane(kind: .page, app: self)
         pane.size = (Int(pageRect.w), Int(pageRect.h))
-        pane.onAddress = { [weak self, weak tab] url in tab?.url = url; self?.publish() }
-        pane.onTitle = { [weak self, weak tab] title in tab?.title = title; self?.publish() }
+        pane.onAddress = { [weak self, weak tab] url in
+            guard let self, let tab else { return }
+            tab.url = url
+            self.extensions.tabEvent("tabs.onUpdated", tab, change: ["url": url])
+            self.publish()
+        }
+        pane.onTitle = { [weak self, weak tab] title in
+            guard let self, let tab else { return }
+            tab.title = title
+            self.extensions.tabEvent("tabs.onUpdated", tab, change: ["title": title])
+            self.publish()
+        }
         pane.onLoading = { [weak self, weak tab] loading, back, forward in
-            tab?.loading = loading
-            tab?.canBack = back
-            tab?.canForward = forward
-            self?.publish()
+            guard let self, let tab else { return }
+            let changed = tab.loading != loading
+            tab.loading = loading
+            tab.canBack = back
+            tab.canForward = forward
+            if changed {
+                self.extensions.tabEvent("tabs.onUpdated", tab, change: ["status": loading ? "loading" : "complete"])
+                if !loading { self.extensions.navigationEvent("webNavigation.onCompleted", tab) }
+            }
+            self.publish()
+        }
+        pane.onExtension = { [weak self, weak pane] json, frame, url, main in
+            guard let self, let pane else { return }
+            self.extensions.receive(json, pane: pane, frame: frame, url: url, main: main)
         }
         pane.onOpen = { [weak self, weak tab] url, foreground in
             self?.newTab(isPrivate: tab?.isPrivate ?? false, url: url, foreground: foreground)
@@ -229,7 +313,9 @@ final class LinuxApp {
         } else if tab.pane == nil {
             let pane = makePane(for: tab)
             tab.pane = pane
-            pane.start(url: url, transparent: false, trusted: false, privateSession: tab.isPrivate)
+            // Private tabs run no extensions, as Chrome has it by default.
+            pane.start(url: url, transparent: false, trusted: false, privateSession: tab.isPrivate,
+                       extensions: tab.isPrivate ? nil : extensions.pageHost())
             if tab === current { show(tab) }
         }
         publish()
@@ -241,8 +327,10 @@ final class LinuxApp {
             pane.layer = nil
             if let b = pane.browser { shell_browser_hidden(b, 1) }
         }
+        let changed = active != index || current !== tabs[index]
         active = index
         show(tabs[index])
+        if changed { extensions.tabEvent("tabs.onActivated", tabs[index]) }
         publish()
     }
 
@@ -265,6 +353,7 @@ final class LinuxApp {
         let tab = tabs.remove(at: index)
         tab.pane?.layer = nil
         tab.pane?.close()
+        extensions.tabEvent("tabs.onRemoved", tab)
         if tabs.isEmpty {
             newTab(isPrivate: false, url: nil)
             return
@@ -325,6 +414,44 @@ final class LinuxApp {
             if let g = body["grain"] as? Double { grain = g }
             applyGlass()
             publish()
+        case "ext.install":
+            guard let text = body["text"] as? String else { return }
+            extMessage = "Adding…"
+            publish()
+            extensions.install(fromStore: text) { [weak self] result in self?.installed(result) }
+        case "ext.loadFolder":
+            chooseFolder { [weak self] url in
+                guard let self, let url else { return }
+                self.extensions.install(unpacked: url) { [weak self] result in self?.installed(result) }
+            }
+        case "ext.remove":
+            if let ext = (body["id"] as? String).flatMap(extensions.find) {
+                if popup?.ext == ext.id { closePopup() }
+                extensions.remove(ext)
+            }
+        case "ext.toggle":
+            if let ext = (body["id"] as? String).flatMap(extensions.find) { extensions.setEnabled(ext, body["on"] as? Bool ?? !ext.enabled) }
+        case "ext.reload":
+            if let ext = (body["id"] as? String).flatMap(extensions.find) { extensions.reload(ext) }
+        case "ext.options":
+            if let ext = (body["id"] as? String).flatMap(extensions.find), let page = ext.optionsPage {
+                openTab("search-extension://\(ext.id)/\(page)", active: true)
+            }
+        case "ext.click":
+            guard let ext = (body["id"] as? String).flatMap(extensions.find) else { return }
+            popupAnchor = (body["x"] as? Double ?? 0, body["y"] as? Double ?? 0, body["w"] as? Double ?? 0, body["h"] as? Double ?? 0)
+            if popup?.ext == ext.id { closePopup(); return }
+            if ext.popup != nil { openPopup(ext) }
+            else if let tab = current, !tab.isPrivate {
+                extensions.grantActiveTab(ext, tab)
+                ext.grantedHost = URL(string: tab.url)?.host
+                extensions.fire(ext, "action.onClicked", [extensions.tabInfo(tab, for: ext)])
+            }
+        case "ext.closePopup":
+            closePopup()
+        case "ext.dismissMessage":
+            extMessage = nil
+            publish()
         case "window":
             switch body["action"] as? String {
             case "close": gtk_window_close(gwindow)
@@ -340,17 +467,20 @@ final class LinuxApp {
     }
 
     private func apply(_ layout: UILayout) {
+        lastLayout = layout
         let p = layout.page
         pageRect = (p.x, p.y, p.w, p.h, p.r ?? 10)
         let drag: [Double] = layout.drag.flatMap { [$0.x, $0.y, $0.w, $0.h] }
         drag.withUnsafeBufferPointer { search_view_set_drag_regions(view, $0.baseAddress, Int32(layout.drag.count)) }
         let over: [Double] = layout.over.flatMap { [$0.x, $0.y, $0.w, $0.h] }
         over.withUnsafeBufferPointer { search_view_set_ui_regions(view, $0.baseAddress, Int32(layout.over.count)) }
-        let blur: [Double] = layout.blur.flatMap { [$0.x, $0.y, $0.w, $0.h, $0.r ?? 12] }
+        var blur: [Double] = layout.blur.flatMap { [$0.x, $0.y, $0.w, $0.h, $0.r ?? 12] }
+        if let r = popupRect { blur += [r.x, r.y, r.w, r.h, 12] }
+        let blurCount = blur.count / 5
         // The card's own wash, as NSVisualEffectView's .menu material lays it.
         let wash = dark ? (0.12, 0.12, 0.12, 0.55) : (1.0, 1.0, 1.0, 0.55)
         blur.withUnsafeBufferPointer {
-            search_view_set_blur_regions(view, $0.baseAddress, Int32(layout.blur.count), 24,
+            search_view_set_blur_regions(view, $0.baseAddress, Int32(blurCount), 24,
                                          wash.0, wash.1, wash.2, wash.3)
         }
         if let tab = current { show(tab) }
@@ -374,7 +504,18 @@ final class LinuxApp {
             glass: glass,
             glassMode: LinuxApp.name(glassMode),
             grain: grain,
-            maximized: gtk_window_is_maximized(gwindow) != 0
+            maximized: gtk_window_is_maximized(gwindow) != 0,
+            extensions: extensions.list.map { e in
+                UIState.Extension(
+                    id: e.id, name: e.name, title: e.title,
+                    icon: e.icon.map { "search-extension://\(e.id)/\($0.hasPrefix("/") ? String($0.dropFirst()) : $0)" },
+                    badge: e.badgeText, badgeColor: e.badgeColor, hasPopup: e.popup != nil,
+                    enabled: e.enabled, unpacked: e.unpacked, hasOptions: e.optionsPage != nil)
+            },
+            storeID: current.flatMap { URL(string: $0.url) }.flatMap { Crx.storeID(of: $0) },
+            storeInstalled: current.flatMap { URL(string: $0.url) }.flatMap { Crx.storeID(of: $0) }.flatMap { extensions.find($0) } != nil,
+            extMessage: extMessage,
+            popup: popup?.ext
         )
         guard let data = try? JSONEncoder().encode(state), let json = String(data: data, encoding: .utf8) else { return }
         interface.run("window.searchApp && searchApp.update(\(json))")
@@ -389,6 +530,139 @@ final class LinuxApp {
         case SEARCH_GLASS_WALLPAPER: return "wallpaper"
         default: return "off"
         }
+    }
+
+    // MARK: Extensions: what LinuxExtensions asks of the window
+
+    var allTabs: [LinuxTab] { tabs }
+    var activeTab: LinuxTab? { current }
+    var pageSize: (width: Int, height: Int) { (Int(pageRect.w), Int(pageRect.h)) }
+
+    func tab(of pane: LinuxPane) -> LinuxTab? { tabs.first { $0.pane === pane } }
+    func tab(id: Int) -> LinuxTab? { tabs.first { $0.id == id } }
+
+    @discardableResult
+    func openTab(_ url: String, active: Bool) -> LinuxTab? {
+        newTab(isPrivate: false, url: url.isEmpty ? nil : url, foreground: active)
+        return tabs.first { $0.url == url && !url.isEmpty } ?? (active ? current : tabs.last)
+    }
+
+    func updateTab(_ tab: LinuxTab, url: String?, active: Bool?) {
+        if let url { load(tab, url) }
+        if active == true, let i = tabs.firstIndex(where: { $0 === tab }) { select(i) }
+    }
+
+    func closeTab(_ id: Int) { close(tab: id) }
+
+    func reloadTab(_ tab: LinuxTab) { if let b = tab.pane?.browser { shell_browser_reload(b) } }
+
+    /// A browser that never shows: an extension's background or offscreen
+    /// document.
+    func makeHiddenPane() -> LinuxPane {
+        let pane = LinuxPane(kind: .page, app: self)
+        pane.startsHidden = true
+        pane.onClosed = { [weak self, weak pane] in
+            self?.hiddenPanes.removeAll { $0 === pane }
+            self?.paneClosed()
+        }
+        hiddenPanes.append(pane)
+        open += 1
+        return pane
+    }
+
+    func openPopup(_ ext: LinuxExtension) {
+        closePopup()
+        guard let page = ext.popup else { return }
+        let pane = LinuxPane(kind: .page, app: self)
+        pane.extensionID = ext.id
+        pane.size = (360, 480)
+        pane.onExtension = { [weak self, weak pane] json, frame, url, main in
+            guard let self, let pane else { return }
+            self.extensions.receive(json, pane: pane, frame: frame, url: url, main: main)
+        }
+        // window.close() in the popup, or the popup's browser going any other way.
+        pane.onClosed = { [weak self, weak pane] in
+            guard let self else { return }
+            if self.popup?.pane === pane { self.popupGone() }
+            self.paneClosed()
+        }
+        pane.onOpen = { [weak self] url, foreground in self?.openTab(url, active: foreground) }
+        open += 1
+        popup = (pane, ext.id)
+        extensions.grantActiveTab(ext, current)
+        ext.grantedHost = current.flatMap { URL(string: $0.url)?.host }
+        let config = LinuxPane.ExtensionHost(loader: extensions.loader, root: extensions.readable([ext]),
+                                             config: extensionConfig(role: "popup", ext))
+        pane.start(url: "search-extension://\(ext.id)/\(page.hasPrefix("/") ? String(page.dropFirst()) : page)",
+                   transparent: false, trusted: false, privateSession: false, extensions: config)
+        publish()
+    }
+
+    private func extensionConfig(role: String, _ ext: LinuxExtension) -> String {
+        let config: [String: Any] = ["role": role, "runtime": extensions.runtime, "extensions": [ext.descriptor]]
+        return (try? JSONSerialization.data(withJSONObject: config)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    /// The popup's content decided its size: 25 to 800 by 600, as Chrome's.
+    private func placePopup(_ id: String, _ w: Int, _ h: Int) {
+        guard let popup, popup.ext == id else { return }
+        let width = Double(min(max(w, 25), 800)), height = Double(min(max(h, 25), 600))
+        var x = popupAnchor.x + popupAnchor.w - width
+        if x < 8 { x = popupAnchor.x }
+        x = min(max(8, x), Double(size.width) - width - 8)
+        let y = min(popupAnchor.y + popupAnchor.h + 6, Double(size.height) - height - 8)
+        popupRect = (x, y, width, height)
+        popup.pane.layer = SEARCH_LAYER_POPUP
+        popup.pane.resize(width: Int(width), height: Int(height))
+        search_view_set_layer_rect(view, SEARCH_LAYER_POPUP, x, y, width, height, 12, 1)
+        if let lastLayout { apply(lastLayout) }
+        search_view_focus_layer(view, SEARCH_LAYER_POPUP)
+    }
+
+    func closePopup() {
+        guard let popup else { return }
+        let pane = popup.pane
+        popupGone()
+        pane.close()
+    }
+
+    private func popupGone() {
+        popup = nil
+        popupRect = nil
+        search_view_set_layer_rect(view, SEARCH_LAYER_POPUP, 0, 0, 0, 0, 0, 0)
+        if let lastLayout { apply(lastLayout) }
+        publish()
+    }
+
+    private func installed(_ result: Result<LinuxExtension, Error>) {
+        switch result {
+        case .success(let ext): extMessage = "Added \(ext.name)."
+        case .failure(let error): extMessage = error.localizedDescription
+        }
+        publish()
+    }
+
+    /// GTK's own folder chooser (the desktop's, through the portal).
+    private var folderChosen: ((URL?) -> Void)?
+    private func chooseFolder(_ done: @escaping (URL?) -> Void) {
+        folderChosen = done
+        let dialog = gtk_file_dialog_new()
+        gtk_file_dialog_set_title(dialog, "Load an unpacked extension")
+        gtk_file_dialog_select_folder(dialog, gwindow, nil, { source, result, ctx in
+            let app = LinuxApp.from(ctx)
+            var error: UnsafeMutablePointer<GError>?
+            let file = gtk_file_dialog_select_folder_finish(OpaquePointer(source), result, &error)
+            if let error { g_error_free(error) }
+            var url: URL?
+            if let file, let path = g_file_get_path(file) {
+                url = URL(fileURLWithPath: String(cString: path))
+                g_free(path)
+                g_object_unref(UnsafeMutableRawPointer(file))
+            }
+            app.folderChosen?(url)
+            app.folderChosen = nil
+            g_object_unref(source)
+        }, retained!.toOpaque())
     }
 
     // MARK: Glass and the ground
@@ -479,6 +753,8 @@ final class LinuxApp {
         guard !closing else { return }
         closing = true
         for tab in tabs { tab.pane?.close() }
+        for pane in hiddenPanes { pane.close() }
+        popup?.pane.close()
         interface.close()
         if open <= 0 { g_main_loop_quit(loop) }
     }

@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "Linux/Sources/SearchLinux/UI/index.html"
+        ],
+        "createdAt": "2026-11-29T17:23:27.353Z",
+        "reason": "model judgment: --muted copies upstream Design.swift's muted grey (0.55 white) for parity with the Mac app; the user asked for the Linux version to match the Mac as closely as possible"
+      }
+    ]
+  }
+}

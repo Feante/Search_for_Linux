@@ -5,8 +5,8 @@ on Chromium (CEF) in a GTK 4 window. The plan and its reasoning are in
 [`../LINUX-PORT.md`](../LINUX-PORT.md).
 
 Early: one window, tabs, the field, back/forward/reload, private tabs, find,
-zoom, the site card, and Glass. Not yet: history, pins, spaces, sessions,
-passwords, the blocker, extensions, settings.
+zoom, the site card, Glass, and Chrome extensions. Not yet: history, pins,
+spaces, sessions, passwords, Search's own blocker, settings.
 
 ## Build and run (Fedora)
 
@@ -43,6 +43,48 @@ which one is in use:
 Cards over the page (the site card, find) blur the page under them, drawn
 by Search itself (`search_view.c`), as NSVisualEffectView does on the Mac.
 
+## Chrome extensions
+
+The puzzle button at the top of the column lists them. Add one by pasting
+its Chrome Web Store link or id there, by pressing **Add to Search** above the
+tabs on its Web Store page, or with **Folder…** for an unpacked one (Chrome's
+"Load unpacked"; **Reload** in its menu after each change). Store packages
+are checked as upstream checks them (`Crx.swift`): the signature has to be
+by the key the extension's id is made from.
+
+CEF's windowless style, which Glass needs, has no extension system, so
+Search has its own:
+
+| Piece | Where |
+|---|---|
+| `search-extension://` (Chromium blocks `chrome-extension://` here; `chrome.runtime.getURL` hands out the new one) | `ext_shim.c`, `LinuxExtensions.serve` |
+| Background service workers (classic and module) and MV2 background pages, as hidden pages that stay alive | `LinuxExtensions.startBackground`, `UI/ext/loader.js` |
+| Content scripts and their CSS, `run_at`, `all_frames`, globs; one scope per extension | `UI/ext/loader.js` |
+| `chrome.*`: runtime (messages, ports, onInstalled), storage (local, sync, session), i18n, tabs, scripting, action and popups, declarativeNetRequest, permissions, alarms, offscreen, notifications, windows, webNavigation, and the rest as harmless stand-ins | `UI/ext/chrome.js`, `LinuxExtensions.call` |
+| declarativeNetRequest (static rulesets, dynamic and session rules), on every request | `LinuxDNR.swift` |
+
+Tried: uBlock Origin Lite installed from the Web Store (its 19,000 rules
+load and block ads and trackers, its popup works; its dashboard is untried)
+and `Tests/fixtures/hello-extension`, which checks content script →
+background messaging, storage, a network rule and a popup. The Web Store's
+own Add to Search button is untried: the store sent the test to Google's
+consent page first.
+
+Not yet, or not the same as Chrome:
+
+- **Content scripts share the page's JavaScript world.** CEF has no isolated
+  worlds. The bridge to Search never touches the page, and what it uses is
+  captured before any page script runs, but a page can still see a content
+  script's DOM changes and globals it sets, and could disturb it.
+- `web_accessible_resources` isn't enforced: any page can load files from an
+  extension it knows the id of.
+- No context menu entries, `cookies`, `downloads`, `history`, `bookmarks`,
+  `userScripts`, `webRequest` (observing), native messaging, or messages
+  between extensions. Calls to these answer with an error or nothing.
+- Optional permissions are granted when asked, without a prompt.
+- `scripting.executeScript` with `allFrames` runs in the main frame only.
+- Private tabs never run extensions.
+
 ## For testing
 
 | Variable | Does |
@@ -53,6 +95,15 @@ by Search itself (`search_view.c`), as NSVisualEffectView does on the Mac.
 | `SEARCH_OPEN=<url>` | opens that page in the first tab |
 | `SEARCH_CARD=1` | opens the site card after 5 seconds |
 | `SEARCH_SNAPSHOT=<file.png>` | saves what the window draws after `SEARCH_SNAPSHOT_AFTER` seconds (8), then quits |
+| `SEARCH_LOAD_EXTENSION=<folder>` | loads that folder as an unpacked extension first |
+| `SEARCH_INSTALL=<id or link>` | installs that extension from the Web Store |
+| `SEARCH_POPUP=1` | opens the first extension's popup after 6 seconds |
+| `SEARCH_UI_EVAL=<js>` | runs that in Search's interface after 5 seconds |
+| `SEARCH_DEBUG_EXT=1` | logs every extension message, file served and request blocked |
+
+`Tests/fixtures/hello-extension` with `SEARCH_OPEN=https://example.com/`
+should show a green banner reading "background: pong (install, …) ·
+network rule: blocked · storage: clicks=0".
 
 ## Layout
 
@@ -63,6 +114,8 @@ by Search itself (`search_view.c`), as NSVisualEffectView does on the Mac.
 | `Sources/SearchLinux/*.swift` | the app: window, tabs, shortcuts, the bridge to the interface |
 | `Sources/SearchLinux/UI/` | the interface, HTML, drawn by CEF over the glass |
 | `Sources/CShell/cef_shim.c` | CEF's C API behind a small interface for Swift |
+| `Sources/CShell/ext_shim.c` | extensions' share of CEF: the scheme, the renderer loader, messages, the request filter |
+| `Sources/SearchLinux/LinuxExtensions.swift`, `LinuxDNR.swift`, `UI/ext/` | the extension system |
 | `Sources/CShell/search_view.c` | the GTK widget: draws CEF's frames, the glass, the blur; input; asking the desktop for blur |
 | `Sources/CShell/protocols/` | generated Wayland protocol code (`wayland-scanner`) |
 | `Sources/Shims/` | Apple module names (`CryptoKit`, `Combine`, `OSLog`) standing in for their Linux equivalents, so upstream's imports compile |

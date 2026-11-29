@@ -1,6 +1,12 @@
 import Foundation
 import CryptoKit
+#if canImport(Security)
 import Security
+#else
+// Linux: URLSession lives in FoundationNetworking, RSA in swift-crypto.
+import FoundationNetworking
+import _CryptoExtras
+#endif
 
 // Chrome extensions, straight from the Chrome Web Store.
 //
@@ -226,8 +232,13 @@ enum Crx {
         try zip.write(to: archive)
         let out = scratch.appendingPathComponent("out", isDirectory: true)
         let ditto = Process()
+        #if os(macOS)
         ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         ditto.arguments = ["-x", "-k", archive.path, out.path]
+        #else
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        ditto.arguments = ["-q", "-o", archive.path, "-d", out.path]
+        #endif
         try ditto.run()
         ditto.waitUntilExit()
         guard ditto.terminationStatus == 0,
@@ -293,6 +304,11 @@ enum Crx {
     /// An RSA public key as Chrome writes it (SubjectPublicKeyInfo DER),
     /// checked against a PKCS#1 v1.5 SHA-256 signature.
     private static func verify(rsaSPKI: Data, signature: Data, message: Data) -> Bool {
+        #if !canImport(Security)
+        guard let key = try? _RSA.Signing.PublicKey(derRepresentation: rsaSPKI) else { return false }
+        return key.isValidSignature(_RSA.Signing.RSASignature(rawRepresentation: signature),
+                                    for: message, padding: .insecurePKCS1v1_5)
+        #else
         var format = SecExternalFormat.formatOpenSSL
         var type = SecExternalItemType.itemTypePublicKey
         var items: CFArray?
@@ -303,5 +319,6 @@ enum Crx {
             key as! SecKey, .rsaSignatureMessagePKCS1v15SHA256,
             message as CFData, signature as CFData, nil
         )
+        #endif
     }
 }

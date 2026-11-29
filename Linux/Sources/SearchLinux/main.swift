@@ -20,6 +20,43 @@ gtk_init()
 // for GPU frames (dmabuf) instead: not working yet with CEF 158 on GNOME
 // Wayland, whose GPU process can't allocate the shared buffers.
 let gpu = ProcessInfo.processInfo.environment["SEARCH_GPU"] == "1"
+
+// Chrome extensions: chrome-extension:// is served from their folders, and
+// every request passes their declarativeNetRequest rules. Both are asked on
+// CEF's IO thread.
+let ui = here.appendingPathComponent("UI")
+let extensions = LinuxExtensions(data: data, ui: ui)
+let extensionsContext = Unmanaged.passUnretained(extensions).toOpaque()
+shell_ext_set_server({ ctx, url, out in
+    let extensions = Unmanaged<LinuxExtensions>.fromOpaque(ctx!).takeUnretainedValue()
+    guard let url, let out, let (data, mime) = extensions.serve(String(cString: url)) else { return }
+    let bytes = malloc(max(data.count, 1))!
+    data.withUnsafeBytes { if let base = $0.baseAddress { memcpy(bytes, base, data.count) } }
+    out.pointee.data = bytes
+    out.pointee.length = data.count
+    out.pointee.status = 200
+    withUnsafeMutableBytes(of: &out.pointee.mime) { buffer in
+        let utf8 = Array(mime.utf8.prefix(buffer.count - 1)) + [0]
+        buffer.copyBytes(from: utf8)
+    }
+}, extensionsContext)
+shell_ext_set_request_filter({ ctx, browser, url, initiator, type, _, redirect, size in
+    let extensions = Unmanaged<LinuxExtensions>.fromOpaque(ctx!).takeUnretainedValue()
+    let outcome = extensions.dnr.decide(browser: Int(browser), url: String(cString: url!),
+                                        initiator: initiator.map { String(cString: $0) },
+                                        type: LinuxDNR.typeName(type))
+    switch outcome {
+    case .proceed: return 0
+    case .block:
+        LinuxExtensions.log("blocked \(LinuxDNR.typeName(type)) \(String(cString: url!).prefix(120))")
+        return 1
+    case .redirect(let to):
+        let utf8 = Array(to.utf8.prefix(size - 1)) + [0]
+        utf8.withUnsafeBufferPointer { UnsafeMutableRawPointer(redirect!).copyMemory(from: $0.baseAddress!, byteCount: utf8.count) }
+        return 2
+    }
+}, extensionsContext)
+
 guard shell_cef_initialize(CommandLine.argc, CommandLine.unsafeArgv, here.path,
                            here.appendingPathComponent("locales").path,
                            data.appendingPathComponent("cef").path, gpu ? 1 : 0) == 1 else {
@@ -27,8 +64,10 @@ guard shell_cef_initialize(CommandLine.argc, CommandLine.unsafeArgv, here.path,
     exit(1)
 }
 
+shell_ext_start()
+
 let loop = g_main_loop_new(nil, 0)!
-let app = LinuxApp(loop: loop, ui: here.appendingPathComponent("UI/index.html"))
+let app = LinuxApp(loop: loop, ui: ui.appendingPathComponent("index.html"), extensions: extensions)
 g_main_loop_run(loop)
 shell_cef_shutdown()
 _ = app

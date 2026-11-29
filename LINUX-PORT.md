@@ -18,13 +18,15 @@ window drawing windowless CEF 158, an HTML interface copying the Mac
 column, tabs, private tabs, find, zoom, the site card, and Glass. Running on
 Fedora 45 (GNOME, Wayland). Found on the way:
 
-- **Windowless means Alloy, and Alloy has no Chrome extensions.** CEF only
-  renders windowless in its Alloy style, and only its Chrome style loads
-  Web Store extensions. Windowless is what makes the blur possible (the
-  page has to be drawn by Search to be blurred under a card), so extensions
-  need a runtime of our own on top of user scripts and the message bridge,
-  as upstream's `ExtensionShims` does on WebKit. This is now the biggest
-  open piece of work.
+- **Windowless means Alloy, and Alloy has no Chrome extensions**, and it
+  blocks `chrome-extension://` outright. Search now has an extension system
+  of its own (`Linux/README.md`, "Chrome extensions"): its own scheme,
+  background workers as hidden pages, content scripts through a loader run
+  in every new page context, the `chrome.*` API answered by Swift, and
+  declarativeNetRequest. uBlock Origin Lite installs from the Web Store and
+  works. The gaps that remain are listed in the README; the one that
+  matters most is that content scripts share the page's world, since CEF has
+  no isolated worlds.
 - **GNOME blurs behind windows now.** GNOME 49+ offers
   `ext-background-effect-v1`, and GTK 4.24 requests it itself for a window
   whose CSS has `backdrop-filter`. Requesting it a second time from our own

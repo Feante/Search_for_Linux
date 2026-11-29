@@ -16,7 +16,8 @@ G_DECLARE_FINAL_TYPE(SearchView, search_view, SEARCH, VIEW, GtkWidget)
 typedef enum {
   SEARCH_LAYER_PAGE = 0,  // the page in front (left pane in split view)
   SEARCH_LAYER_PAGE2,     // the right pane in split view
-  SEARCH_LAYER_UI,        // Search's own interface, over everything
+  SEARCH_LAYER_UI,        // Search's own interface, over the pages
+  SEARCH_LAYER_POPUP,     // an extension's popup, over everything
   SEARCH_LAYER_COUNT
 } SearchLayer;
 

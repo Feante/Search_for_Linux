@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "version": "1.0",
+  "default_locale": "en",
+  "description": "Checks Search's extension runtime on Linux: content script, background, storage, messaging, network rules, popup.",
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://example.com/*"], "js": ["shared.js", "content.js"], "css": ["content.css"], "run_at": "document_end" }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "Search test" },
+  "permissions": ["storage", "declarativeNetRequest", "tabs"],
+  "host_permissions": ["https://example.com/*"],
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "blocking", "enabled": true, "path": "rules.json" }]
+  }
+}

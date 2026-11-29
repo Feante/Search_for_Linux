@@ -411,6 +411,7 @@ static void search_view_snapshot(GtkWidget* w, GtkSnapshot* s) {
 
   Layer* ui = &v->layers[SEARCH_LAYER_UI];
   if (ui->texture) gtk_snapshot_append_texture(s, ui->texture, &all);
+  draw_page(v, s, &v->layers[SEARCH_LAYER_POPUP]);
   gtk_snapshot_pop(s);  // the window's corners
 }
 
@@ -426,6 +427,9 @@ static gboolean in_rects(GArray* a, double x, double y) {
 }
 
 static int layer_at(SearchView* v, double x, double y) {
+  Layer* popup = &v->layers[SEARCH_LAYER_POPUP];
+  if (popup->visible && graphene_rect_contains_point(&popup->rect, &GRAPHENE_POINT_INIT(x, y)))
+    return SEARCH_LAYER_POPUP;
   if (in_rects(v->ui_regions, x, y)) return SEARCH_LAYER_UI;
   for (int i = SEARCH_LAYER_PAGE; i <= SEARCH_LAYER_PAGE2; i++) {
     Layer* l = &v->layers[i];
