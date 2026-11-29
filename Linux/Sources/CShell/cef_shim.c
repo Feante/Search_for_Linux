@@ -542,6 +542,7 @@ static cef_app_t app;
 static cef_browser_process_handler_t bph;
 static cef_render_process_handler_t rph;
 static int use_gpu;
+static int default_frame_rate = 60;
 
 static void CEF_CALLBACK app_on_before_command_line_processing(
     cef_app_t* self, const cef_string_t* process_type,
@@ -550,7 +551,8 @@ static void CEF_CALLBACK app_on_before_command_line_processing(
   // Only the browser process: the switches reach the helpers from it.
   if (process_type && process_type->length == 0) {
     cef_string_t sw = {0};
-    if (!use_gpu) {
+    // 0: software. 1: GPU, frames shared as dmabufs. 2: GPU, frames read back.
+    if (use_gpu == 0) {
       str_set(&sw, "disable-gpu");
       cl->append_switch(cl, &sw);
       str_set(&sw, "disable-gpu-compositing");
@@ -635,6 +637,25 @@ int shell_cef_execute(int argc, char** argv) {
   return cef_execute_process(&args, &app, NULL);
 }
 
+// Chromium's own GLib work source, which libcef attaches to the default
+// main context (an unnamed idle source at G_PRIORITY_DEFAULT_IDLE) whether
+// or not anything is for it to do. With our external pump driving CEF, it
+// has nothing to run, but reports itself ready every time round, so the main
+// loop never sleeps: it polls with a zero timeout ~130,000 times a second
+// and one core sits at 100% doing it, drawing or not. CEF's work is pumped
+// by on_schedule_message_pump_work and a 30 Hz tick instead.
+static void drop_chromium_glib_source(void) {
+  if (g_getenv("SEARCH_KEEP_GLIB_SOURCE")) return;
+  GMainContext* ctx = g_main_context_default();
+  for (guint id = 1; id < 400; id++) {
+    GSource* src = g_main_context_find_source_by_id(ctx, id);
+    if (src && !g_source_is_destroyed(src) && !g_source_get_name(src) &&
+        g_source_get_priority(src) == G_PRIORITY_DEFAULT_IDLE) {
+      g_source_destroy(src);
+    }
+  }
+}
+
 int shell_cef_initialize(int argc, char** argv, const char* resources,
                          const char* locales, const char* cache, int gpu) {
   use_gpu = gpu;
@@ -665,7 +686,10 @@ int shell_cef_initialize(int argc, char** argv, const char* resources,
   cef_string_clear(&s.locales_dir_path);
   cef_string_clear(&s.root_cache_path);
   cef_string_clear(&s.cache_path);
-  if (ok) g_timeout_add(1000 / 30, pump_tick, NULL);
+  if (ok) {
+    g_timeout_add(1000 / 30, pump_tick, NULL);
+    drop_chromium_glib_source();
+  }
   return ok;
 }
 
@@ -721,13 +745,13 @@ ShellBrowser* shell_browser_create(const char* url, ShellBrowserCallbacks cbs,
   memset(&wi, 0, sizeof wi);
   wi.size = sizeof wi;
   wi.windowless_rendering_enabled = 1;
-  wi.shared_texture_enabled = use_gpu;
+  wi.shared_texture_enabled = (use_gpu == 1);  // 2: GPU renders, frames read back
   wi.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
 
   cef_browser_settings_t bs;
   memset(&bs, 0, sizeof bs);
   bs.size = sizeof bs;
-  bs.windowless_frame_rate = 60;
+  bs.windowless_frame_rate = default_frame_rate;
   // Clear for Search's own interface, which draws over the glass; white
   // under ordinary pages, as every browser has it.
   bs.background_color = transparent ? 0x00000000 : 0xFFFFFFFF;
@@ -830,6 +854,14 @@ void shell_browser_focus(ShellBrowser* b, int focused) {
 }
 void shell_browser_zoom(ShellBrowser* b, double level) {
   WITH_HOST(b, host->set_zoom_level(host, level));
+}
+
+void shell_browser_frame_rate(ShellBrowser* b, int fps) {
+  WITH_HOST(b, host->set_windowless_frame_rate(host, fps));
+}
+
+void shell_set_default_frame_rate(int fps) {
+  if (fps >= 1 && fps <= 240) default_frame_rate = fps;
 }
 
 void shell_browser_devtools(ShellBrowser* b) {

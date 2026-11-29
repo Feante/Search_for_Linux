@@ -90,6 +90,9 @@ final class LinuxPane {
         cbs.created = { ctx in
             let pane = LinuxPane.from(ctx)
             if pane.startsHidden, let b = pane.browser { shell_browser_hidden(b, 1) }
+            // A page starts at the zoom Settings names; Ctrl+0 comes back to it.
+            let zoom = SearchSettings.shared.values.zoom
+            if pane.kind == .page, pane.extensionID == nil, zoom != 0, let b = pane.browser { shell_browser_zoom(b, zoom) }
         }
         cbs.closed = { ctx in
             let pane = LinuxPane.from(ctx)

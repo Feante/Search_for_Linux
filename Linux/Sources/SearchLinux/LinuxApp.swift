@@ -45,6 +45,11 @@ private struct UIState: Encodable {
     let glassMode: String
     let grain: Double
     let maximized: Bool
+    struct EngineChoice: Encodable { let id: String; let title: String }
+    let settings: SettingsValues
+    let engines: [EngineChoice]
+    let restartNeeded: Bool
+    let frameRates: [Int]
     struct Extension: Encodable {
         let id: String
         let name: String
@@ -88,12 +93,15 @@ final class LinuxApp {
     private var tabs: [LinuxTab] = []
     private var active = 0
     private var pageRect = (x: 240.0, y: 8.0, w: 952.0, h: 784.0, r: 10.0)
-    private var glass = true
-    private var grain = 0.5
+    private var glass = SearchSettings.shared.values.glass
+    private var grain = SearchSettings.shared.values.grain
     private var glassMode = SEARCH_GLASS_OFF
     private var dark = false
     private var interfaceSettings: UnsafeMutablePointer<GSettings>?
     private var closing = false
+    /// The desktop says nothing of the window can be seen (minimised, or
+    /// covered): Chromium is told to stop drawing until it can.
+    private var suspended = false
     private var open = 0
     private let loop: OpaquePointer
     private var retained: Unmanaged<LinuxApp>?
@@ -118,10 +126,11 @@ final class LinuxApp {
         gtk_window_set_child(gwindow, UnsafeMutablePointer(view))
         retained = Unmanaged.passRetained(self)
 
-        dark = LinuxApp.systemDark(&interfaceSettings)
+        dark = resolveDark()
         applyGround()
         connect(window, "close-request", unsafeBitCast(LinuxApp.closeRequest, to: GCallback.self))
         connect(window, "notify::maximized", unsafeBitCast(LinuxApp.maximizedChanged, to: GCallback.self))
+        connect(window, "notify::suspended", unsafeBitCast(LinuxApp.suspendedChanged, to: GCallback.self))
         if let interfaceSettings {
             connect(UnsafeMutableRawPointer(interfaceSettings), "changed::color-scheme",
                     unsafeBitCast(LinuxApp.schemeChanged, to: GCallback.self))
@@ -180,6 +189,7 @@ final class LinuxApp {
         extensions.onPopupSize = { [weak self] id, w, h in self?.placePopup(id, w, h) }
         extensions.start()
 
+        shell_set_default_frame_rate(Int32(SearchSettings.shared.values.frameRate))
         newTab(isPrivate: false, url: nil)
         gtk_window_present(gwindow)
         glassMode = search_window_request_blur(gwindow)
@@ -260,6 +270,13 @@ final class LinuxApp {
         let tab = LinuxTab(isPrivate: isPrivate)
         let at = tabs.isEmpty ? 0 : active + 1
         tabs.insert(tab, at: at)
+        // A new tab starts blank, or at the home page Settings names.
+        var url = url
+        let home = SearchSettings.shared.values.homepage
+        if url == nil, foreground, !isPrivate, !home.isEmpty {
+            let target = LinuxApp.destination(for: home)
+            if !target.isEmpty { url = target }
+        }
         if let url { load(tab, url) }
         extensions.tabEvent("tabs.onCreated", tab)
         if foreground { select(at) }
@@ -343,7 +360,7 @@ final class LinuxApp {
         pane.resize(width: Int(pageRect.w), height: Int(pageRect.h))
         search_view_set_layer_rect(view, SEARCH_LAYER_PAGE, pageRect.x, pageRect.y, pageRect.w, pageRect.h, pageRect.r, 1)
         if let b = pane.browser {
-            shell_browser_hidden(b, 0)
+            shell_browser_hidden(b, suspended ? 1 : 0)
             shell_browser_resized(b)
         }
     }
@@ -374,7 +391,7 @@ final class LinuxApp {
         }
         let hostish = !text.contains(" ") && (text.contains(".") || text.hasPrefix("localhost"))
         if hostish, URL(string: "https://\(text)")?.host != nil { return "https://\(text)" }
-        let template = Engine.standard.template(custom: "")
+        let template = SearchSettings.shared.searchTemplate
         return Engine.url(for: text, template: template)?.absoluteString ?? "about:blank"
     }
 
@@ -412,8 +429,13 @@ final class LinuxApp {
         case "glass":
             if let on = body["on"] as? Bool { glass = on }
             if let g = body["grain"] as? Double { grain = g }
+            SearchSettings.shared.update { $0.glass = self.glass; $0.grain = self.grain }
             applyGlass()
             publish()
+        case "setting": change(setting: body["key"] as? String ?? "", to: body["value"])
+        case "settings.reset":
+            SearchSettings.shared.update { $0 = SettingsValues() }
+            applySettings()
         case "ext.install":
             guard let text = body["text"] as? String else { return }
             extMessage = "Adding…"
@@ -505,6 +527,10 @@ final class LinuxApp {
             glassMode: LinuxApp.name(glassMode),
             grain: grain,
             maximized: gtk_window_is_maximized(gwindow) != 0,
+            settings: SearchSettings.shared.values,
+            engines: Engine.allCases.map { .init(id: $0.rawValue, title: $0.title) },
+            restartNeeded: SearchSettings.shared.values.gpuMode != SearchSettings.shared.launchedGPUMode,
+            frameRates: SettingsValues.frameRates,
             extensions: extensions.list.map { e in
                 UIState.Extension(
                     id: e.id, name: e.name, title: e.title,
@@ -720,6 +746,7 @@ final class LinuxApp {
         case (true, true, false, GDK_KEY_i), (false, false, false, GDK_KEY_F12): if let b { shell_browser_devtools(b) }
         case (true, false, false, GDK_KEY_f): interface.run("searchApp.find()")
         case (true, false, false, GDK_KEY_s): interface.run("searchApp.toggleColumn()")
+        case (true, false, false, GDK_KEY_comma): interface.run("searchApp.settings()")
         case (true, false, false, GDK_KEY_plus), (true, false, false, GDK_KEY_equal): zoom(+1)
         case (true, false, false, GDK_KEY_minus): zoom(-1)
         case (true, false, false, GDK_KEY_0): zoom(0)
@@ -737,9 +764,63 @@ final class LinuxApp {
     private var zoomLevels: [Int: Double] = [:]
     private func zoom(_ step: Int) {
         guard let tab = current, let b = tab.pane?.browser else { return }
-        let level = step == 0 ? 0 : (zoomLevels[tab.id] ?? 0) + Double(step) * 0.5
+        let start = SearchSettings.shared.values.zoom
+        let level = step == 0 ? start : (zoomLevels[tab.id] ?? start) + Double(step) * 0.5
         zoomLevels[tab.id] = level
         shell_browser_zoom(b, level)
+    }
+
+    // MARK: Settings
+
+    /// Light or dark: the Settings choice, or the desktop's.
+    private func resolveDark() -> Bool {
+        switch SearchSettings.shared.values.theme {
+        case "light": return false
+        case "dark": return true
+        default: return LinuxApp.systemDark(&interfaceSettings)
+        }
+    }
+
+    /// One change from the Settings card.
+    private func change(setting key: String, to value: Any?) {
+        let store = SearchSettings.shared
+        switch key {
+        case "gpuMode": if let v = value as? Int { store.update { $0.gpuMode = Int32(v) } }
+        case "frameRate": if let v = value as? Int { store.update { $0.frameRate = v } }
+        case "theme": if let v = value as? String { store.update { $0.theme = v } }
+        case "glass": if let v = value as? Bool { store.update { $0.glass = v } }
+        case "grain": if let v = value as? Double { store.update { $0.grain = v } }
+        case "engine": if let v = value as? String { store.update { $0.engine = v } }
+        case "customEngine": if let v = value as? String { store.update { $0.customEngine = v } }
+        case "homepage": if let v = value as? String { store.update { $0.homepage = v.trimmingCharacters(in: .whitespacesAndNewlines) } }
+        case "zoom": if let v = value as? Double { store.update { $0.zoom = v } }
+        case "foldColumn": if let v = value as? Bool { store.update { $0.foldColumn = v } }
+        default:
+            FileHandle.standardError.write(Data("interface: unknown setting \(key)\n".utf8))
+            return
+        }
+        applySettings()
+    }
+
+    /// Puts the saved settings to work in what's already running.
+    private func applySettings() {
+        let v = SearchSettings.shared.values
+        glass = v.glass
+        grain = v.grain
+        dark = resolveDark()
+        applyGround()
+        applyGlass()
+        shell_set_default_frame_rate(Int32(v.frameRate))
+        for pane in allPanes { if let b = pane.browser { shell_browser_frame_rate(b, Int32(v.frameRate)) } }
+        publish()
+    }
+
+    private var allPanes: [LinuxPane] {
+        var panes: [LinuxPane] = [interface]
+        panes += tabs.compactMap { $0.pane }
+        panes += hiddenPanes
+        if let popup { panes.append(popup.pane) }
+        return panes
     }
 
     // MARK: Closing
@@ -784,9 +865,23 @@ final class LinuxApp {
         app.publish()
     }
 
+    private static let suspendedChanged: @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void = { _, _, ctx in
+        let app = LinuxApp.from(ctx)
+        app.setSuspended(gtk_window_is_suspended(app.gwindow) != 0)
+    }
+
+    private func setSuspended(_ on: Bool) {
+        guard on != suspended else { return }
+        suspended = on
+        let hidden: Int32 = on ? 1 : 0
+        if let b = interface?.browser { shell_browser_hidden(b, hidden) }
+        if let b = current?.pane?.browser { shell_browser_hidden(b, hidden) }
+        if let b = popup?.pane.browser { shell_browser_hidden(b, hidden) }
+    }
+
     private static let schemeChanged: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutableRawPointer?) -> Void = { _, _, ctx in
         let app = LinuxApp.from(ctx)
-        app.dark = LinuxApp.systemDark(&app.interfaceSettings)
+        app.dark = app.resolveDark()
         app.applyGround()
         app.applyGlass()
         app.publish()

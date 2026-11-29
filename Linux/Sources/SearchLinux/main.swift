@@ -16,10 +16,16 @@ try? FileManager.default.createDirectory(at: data, withIntermediateDirectories: 
 
 gtk_init()
 
-// Frames copied through memory, which always works. SEARCH_GPU=1 asks CEF
-// for GPU frames (dmabuf) instead: not working yet with CEF 158 on GNOME
-// Wayland, whose GPU process can't allocate the shared buffers.
-let gpu = ProcessInfo.processInfo.environment["SEARCH_GPU"] == "1"
+// How Chromium draws. 2 (the default): the GPU rasterizes and composites,
+// and each frame is read back into memory for GTK, which works everywhere
+// the GPU does. 1: frames are shared as dmabufs, which skips the readback
+// but fails on some GNOME Wayland setups ("Unable to allocate frame").
+// 0: no GPU at all, everything in software (slow; the fallback).
+// SEARCH_GPU overrides the setting saved in Settings › Performance.
+let gpu: Int32 = {
+    if let v = ProcessInfo.processInfo.environment["SEARCH_GPU"], let n = Int32(v), (0...2).contains(n) { return n }
+    return SearchSettings.shared.gpuMode
+}()
 
 // Chrome extensions: chrome-extension:// is served from their folders, and
 // every request passes their declarativeNetRequest rules. Both are asked on
@@ -59,7 +65,7 @@ shell_ext_set_request_filter({ ctx, browser, url, initiator, type, _, redirect, 
 
 guard shell_cef_initialize(CommandLine.argc, CommandLine.unsafeArgv, here.path,
                            here.appendingPathComponent("locales").path,
-                           data.appendingPathComponent("cef").path, gpu ? 1 : 0) == 1 else {
+                           data.appendingPathComponent("cef").path, gpu) == 1 else {
     FileHandle.standardError.write(Data("search: CEF didn't start\n".utf8))
     exit(1)
 }

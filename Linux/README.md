@@ -6,7 +6,7 @@ on Chromium (CEF) in a GTK 4 window. The plan and its reasoning are in
 
 Early: one window, tabs, the field, back/forward/reload, private tabs, find,
 zoom, the site card, Glass, and Chrome extensions. Not yet: history, pins,
-spaces, sessions, passwords, Search's own blocker, settings.
+spaces, sessions, passwords, Search's own blocker.
 
 ## Build and run (Fedora)
 
@@ -21,10 +21,54 @@ toolbox run -c search-linux ./Linux/run.sh --build-only
 ./Linux/.run/search
 ```
 
+The build is an optimised (release) one. `./Linux/run.sh --debug` makes a
+debug build, which is several times slower and only for chasing bugs.
+
 `run.sh` downloads the pinned CEF build (about 340 MB, checked against its
 SHA-1) into `Linux/.cef` and lays out `Linux/.run`: the binary, CEF's
 libraries and resources, the Swift runtime, and the interface. The result
 runs on the desktop directly; only building needs the toolbox.
+
+## Settings
+
+The gear at the foot of the column (or `Ctrl+,`) opens them. They are kept in
+`~/.local/share/search-linux/settings.json`, and a file that is missing,
+damaged or from another version just gives the defaults.
+
+| Section | What it holds |
+|---|---|
+| Appearance | Theme (System, Light, Dark), Glass and its grain, start with the column folded |
+| Search | Search engine (or your own address, with `%s` for the words), what a new tab opens, the zoom a page starts at |
+| Performance | How Chromium draws, and the most often a page may redraw (30 to 144 fps) |
+
+Everything applies at once except the graphics mode, which is read when
+Search starts. Its card says so when the saved choice differs from the
+running one. For a one-off, `SEARCH_GPU=0|1|2` overrides the setting.
+
+Graphics modes: **GPU** (the default) has Chromium rasterize and composite on
+the graphics card, and copies each finished frame to the window. **GPU, shared
+frames** skips that copy by handing frames over as dmabufs; it is experimental
+and shows a blank page on GNOME with CEF 158 (see `../LINUX-PORT.md`).
+**Software** uses no graphics card at all.
+
+## Performance notes
+
+An idle Search used to keep one core at 100%. Chromium's own GLib source
+(an unnamed idle source libcef attaches to the main context) reported itself
+ready on every turn, so the main loop never slept: about 130,000 polls a
+second with a zero timeout. Search drives CEF from its own pump and tick, so
+`drop_chromium_glib_source` (`cef_shim.c`) detaches that source once CEF has
+started (`SEARCH_KEEP_GLIB_SOURCE=1` keeps it, for comparing). Idle went from
+100% to about 4% of a core. Together with the release build, this is most of
+what made the first version feel slow.
+
+When the desktop reports the window as minimised or covered, Search tells
+Chromium to stop drawing until it is visible again.
+
+Still open: GTK recomputes the window's blur region every frame on GTK 4.24
+(`compute_background_blur`, about a tenth of the main thread's time while a
+page animates); asking the compositor for a fixed region ourselves would
+avoid that, but needs checking on each desktop.
 
 ## Glass
 

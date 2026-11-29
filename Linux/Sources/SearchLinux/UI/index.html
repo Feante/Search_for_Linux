@@ -198,6 +198,32 @@
   #storeAdd.shown { display: block; }
   #storeAdd:disabled { background: var(--field); color: var(--muted); }
 
+  /* Settings: a card of sections, each a title and rows of one control. */
+  /* A header that stays and a body that scrolls. */
+  #settingsCard { width: 372px; max-height: calc(100vh - 36px); padding: 0; flex-direction: column; overflow: hidden; }
+  #settingsCard.open { display: flex; }
+  #settingsBody { overflow-y: auto; padding: 0 16px 14px; }
+  #settingsBody::-webkit-scrollbar { width: 0; }
+  #settingsCard header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 8px; flex: none; border-bottom: 1px solid var(--card-line); }
+  #settingsCard h2 { font-size: 14px; font-weight: 600; margin: 0; }
+  #settingsCard h3 { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin: 14px 0 2px; }
+  .setting { padding: 8px 0; }
+  .setting + .setting { border-top: 1px solid var(--card-line); }
+  .setting .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 22px; }
+  .setting .hint { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin-top: 4px; }
+  .setting .hint.warn { color: rgb(217 119 6); }
+  .setting .hint[hidden] { display: none; }
+  .choices { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+  .choices button { font-size: 12px; padding: 4px 10px; border-radius: 7px; background: var(--field); }
+  .choices button:hover { background: var(--wash); }
+  .choices button.on { background: rgb(52 120 246); color: white; }
+  .setting input[type=text] { width: 100%; height: 28px; margin-top: 7px; border-radius: 7px; border: 0; outline: 0; padding: 0 8px; background: var(--field); color: var(--ink); font: inherit; font-size: 12px; -webkit-user-select: text; user-select: text; cursor: text; }
+  .setting input[type=text]:focus { background: var(--wash); }
+  .setting input[type=text][hidden] { display: none; }
+  .switchButton { padding: 4px 0 4px 8px; display: flex; align-items: center; }
+  .switchButton .switch { flex: none; }
+  #settingsReset { margin-top: 12px; }
+
   #findCard { width: 280px; padding: 8px 10px; display: none; align-items: center; gap: 8px; }
   #findCard.open { display: flex; }
   #findText { flex: 1; border: 0; outline: 0; background: none; font: inherit; color: var(--ink); -webkit-user-select: text; user-select: text; }
@@ -230,6 +256,7 @@
         <span class="switch" id="glassSwitch"></span> Glass
       </button>
       <span id="glassLabel"></span>
+      <button class="helm" id="settingsButton" title="Settings (Ctrl+,)"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg></button>
     </div>
   </div>
 
@@ -255,6 +282,33 @@
     <div id="extMessage"></div>
   </div>
 
+  <div class="card" id="settingsCard" data-blur>
+    <header><h2>Settings</h2><button class="pill" id="settingsReset" style="margin:0" title="Put every setting back to how it started">Reset</button></header>
+
+    <div id="settingsBody">
+    <h3>Appearance</h3>
+    <div class="setting"><div class="line"><span>Theme</span></div><div class="choices" id="setTheme"></div></div>
+    <div class="setting"><div class="line"><span>Glass</span><button class="switchButton" id="setGlass"><span class="switch"></span></button></div>
+      <div class="hint" id="glassHint"></div></div>
+    <div class="setting"><div class="line"><span>Grain</span><input type="range" id="setGrain" min="0" max="1" step="0.05" style="width:140px"></div></div>
+    <div class="setting"><div class="line"><span>Start with the column folded</span><button class="switchButton" id="setFold"><span class="switch"></span></button></div></div>
+
+    <h3>Search</h3>
+    <div class="setting"><div class="line"><span>Search engine</span></div><div class="choices" id="setEngine"></div>
+      <input type="text" id="setCustom" placeholder="https://example.com/search?q=%s" spellcheck="false" hidden>
+      <div class="hint" id="customHint" hidden>Put %s where the words go.</div></div>
+    <div class="setting"><div class="line"><span>New tabs open</span></div>
+      <input type="text" id="setHome" placeholder="Blank (type an address to open it instead)" spellcheck="false"></div>
+    <div class="setting"><div class="line"><span>Page zoom</span></div><div class="choices" id="setZoom"></div></div>
+
+    <h3>Performance</h3>
+    <div class="setting"><div class="line"><span>Graphics</span></div><div class="choices" id="setGPU"></div>
+      <div class="hint" id="gpuHint"></div></div>
+    <div class="setting"><div class="line"><span>Frame rate</span></div><div class="choices" id="setFPS"></div>
+      <div class="hint">The most often a page redraws. Lower saves power on pages that animate.</div></div>
+    </div>
+  </div>
+
   <div class="card" id="findCard" data-blur>
     <input id="findText" placeholder="Find on page" spellcheck="false">
   </div>
@@ -265,6 +319,7 @@ const $ = (id) => document.getElementById(id);
 const post = (name, body = {}) => window.search && window.search.post(name, JSON.stringify(body));
 let state = { tabs: [], active: 0, canBack: false, canForward: false, glass: true, grain: 0.5, glassMode: 'off' };
 let editing = false;
+let folderApplied = false;
 
 // --- Where things are: told to Search after every change ----------------
 function rectOf(el, radius) {
@@ -354,6 +409,8 @@ function render() {
     state.glassMode === 'compositor' ? 'Blurred by the desktop' :
     state.glassMode === 'wallpaper' ? 'Blurred wallpaper' : '';
   $('grain').value = state.grain;
+  renderSettings();
+  if (!folderApplied && state.settings) { folderApplied = true; if (state.settings.foldColumn) document.body.classList.add('folded'); }
   if ($('siteCard').classList.contains('open')) fillSiteCard();
   layout();
 }
@@ -449,6 +506,92 @@ address.addEventListener('keydown', (e) => {
   }
 });
 
+// --- Settings ----------------------------------------------------------------
+// Controls are built once and then synced from state, so a slider being
+// dragged or a field being typed in isn't rebuilt under the pointer.
+const setting = (key, value) => post('setting', { key, value });
+const zoomLevels = [[-1.58, '75%'], [0, '100%'], [1.22, '125%'], [2.22, '150%'], [3.8, '200%']];
+const gpuChoices = [[2, 'GPU (recommended)'], [1, 'GPU, shared frames'], [0, 'Software']];
+const gpuHints = {
+  2: 'Chromium draws on the graphics card; frames are copied to the window. Fast, and works on every desktop tried so far.',
+  1: 'Skips the copy by sharing frames with the window. Experimental: it fails on some GNOME setups and leaves pages blank.',
+  0: 'No graphics card. Slow, for when the GPU modes show a blank or broken page.',
+};
+const choiceGroups = {};
+function buildChoices(id, options, pick) {
+  const box = $(id);
+  const buttons = new Map();
+  for (const [value, label] of options) {
+    const b = Object.assign(document.createElement('button'), { textContent: label });
+    b.onclick = () => pick(value);
+    box.append(b);
+    buttons.set(value, b);
+  }
+  choiceGroups[id] = buttons;
+}
+function markChoice(id, current, near) {
+  const buttons = choiceGroups[id];
+  if (!buttons) return;
+  let best = null;
+  if (near) for (const v of buttons.keys()) if (best === null || Math.abs(v - current) < Math.abs(best - current)) best = v;
+  for (const [v, b] of buttons) b.classList.toggle('on', near ? v === best : v === current);
+}
+let settingsBuilt = false;
+function buildSettings() {
+  if (settingsBuilt) return;
+  settingsBuilt = true;
+  buildChoices('setTheme', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], (v) => setting('theme', v));
+  buildChoices('setEngine', (state.engines || []).map((e) => [e.id, e.title]), (v) => setting('engine', v));
+  buildChoices('setZoom', zoomLevels, (v) => setting('zoom', v));
+  buildChoices('setGPU', gpuChoices, (v) => setting('gpuMode', v));
+  buildChoices('setFPS', (state.frameRates || [30, 60, 120]).map((n) => [n, n + ' fps']), (v) => setting('frameRate', v));
+  $('setGlass').onclick = () => setting('glass', !state.settings.glass);
+  $('setFold').onclick = () => setting('foldColumn', !state.settings.foldColumn);
+  $('setGrain').oninput = (e) => setting('grain', parseFloat(e.target.value));
+  const commit = (id, key) => {
+    const el = $(id);
+    el.addEventListener('change', () => setting(key, el.value));
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { setting(key, el.value); el.blur(); } });
+  };
+  commit('setCustom', 'customEngine');
+  commit('setHome', 'homepage');
+  $('settingsReset').onclick = () => post('settings.reset');
+  new ResizeObserver(layout).observe($('settingsCard'));
+}
+function renderSettings() {
+  const s = state.settings;
+  if (!s) return;
+  buildSettings();
+  markChoice('setTheme', s.theme);
+  markChoice('setEngine', s.engine);
+  markChoice('setZoom', s.zoom, true);
+  markChoice('setGPU', s.gpuMode);
+  markChoice('setFPS', s.frameRate);
+  $('setGlass').firstElementChild.classList.toggle('on', !!s.glass);
+  $('setFold').firstElementChild.classList.toggle('on', !!s.foldColumn);
+  if (document.activeElement !== $('setGrain')) $('setGrain').value = s.grain;
+  $('glassHint').textContent = !s.glass ? '' :
+    state.glassMode === 'compositor' ? 'Blurred by the desktop.' :
+    state.glassMode === 'wallpaper' ? 'Blurred wallpaper: this desktop can\'t blur what\'s behind a window.' : '';
+  $('glassHint').hidden = !$('glassHint').textContent;
+  const custom = s.engine === 'custom';
+  $('setCustom').hidden = !custom;
+  $('customHint').hidden = !custom;
+  if (document.activeElement !== $('setCustom')) $('setCustom').value = s.customEngine;
+  if (document.activeElement !== $('setHome')) $('setHome').value = s.homepage;
+  const hint = $('gpuHint');
+  hint.textContent = gpuHints[s.gpuMode] + (state.restartNeeded ? ' Quit and reopen Search for this to take effect.' : '');
+  hint.classList.toggle('warn', !!state.restartNeeded);
+}
+function openSettings() {
+  const card = $('settingsCard');
+  const opening = !card.classList.contains('open');
+  closeCards();
+  if (opening) { placeCard(card); card.classList.add('open'); renderSettings(); }
+  layout();
+}
+$('settingsButton').onclick = openSettings;
+
 // --- Cards ---------------------------------------------------------------
 function placeCard(card) {
   const page = pageRect();
@@ -474,7 +617,7 @@ $('site').onclick = () => {
 };
 $('grain').oninput = (e) => post('glass', { grain: parseFloat(e.target.value) });
 document.addEventListener('mousedown', (e) => {
-  if (!e.target.closest('.card') && !e.target.closest('#site') && !e.target.closest('#puzzle')) closeCards();
+  if (!e.target.closest('.card') && !e.target.closest('#site') && !e.target.closest('#puzzle') && !e.target.closest('#settingsButton')) closeCards();
   if (state.popup && !e.target.closest('#extCard')) post('ext.closePopup');
 });
 document.addEventListener('keydown', (e) => {
@@ -498,6 +641,7 @@ window.searchApp = {
     if (text !== null && text !== undefined) address.value = text;
     address.select();
   },
+  settings() { openSettings(); },
   toggleColumn() { document.body.classList.toggle('folded'); setTimeout(layout, 240); layout(); },
   find() {
     const card = $('findCard');

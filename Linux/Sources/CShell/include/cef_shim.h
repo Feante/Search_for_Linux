@@ -55,7 +55,8 @@ int shell_cef_execute(int argc, char** argv);
 
 /// Starts CEF in the browser process. `resources` holds CEF's .pak files and
 /// icudtl.dat, `locales` its locales folder, `cache` this profile's root
-/// cache folder. `gpu` turns on shared textures (dmabuf frames).
+/// cache folder. `gpu`: 0 software, 1 GPU with shared dmabuf frames, 2 GPU with
+/// frames read back into memory.
 /// Returns 1 on success.
 int shell_cef_initialize(int argc, char** argv, const char* resources,
                          const char* locales, const char* cache, int gpu);
@@ -79,6 +80,9 @@ void shell_browser_resized(ShellBrowser* b);
 void shell_browser_hidden(ShellBrowser* b, int hidden);
 void shell_browser_focus(ShellBrowser* b, int focused);
 void shell_browser_zoom(ShellBrowser* b, double level);
+/// How often a browser may draw, at most. New browsers start at the default.
+void shell_browser_frame_rate(ShellBrowser* b, int fps);
+void shell_set_default_frame_rate(int fps);
 void shell_browser_devtools(ShellBrowser* b);
 void shell_browser_find(ShellBrowser* b, const char* text, int forward,
                         int find_next);
