@@ -67,8 +67,13 @@ Chromium to stop drawing until it is visible again.
 
 Still open: GTK recomputes the window's blur region every frame on GTK 4.24
 (`compute_background_blur`, about a tenth of the main thread's time while a
-page animates); asking the compositor for a fixed region ourselves would
-avoid that, but needs checking on each desktop.
+page animates). Asking the compositor for a fixed region ourselves does not
+work: GTK 4.24 creates the window's `ext_background_effect_surface_v1` itself
+when the surface is created, so a second one from Search is a protocol error,
+GNOME Shell drops the connection ("WL: error in client communication"), and
+Chromium's GTK log hook turns GDK's resulting fatal message into a silent
+`_exit(0)`, so the window just vanishes. It would need a GTK change, or
+getting hold of GTK's own proxy.
 
 ## Glass
 
